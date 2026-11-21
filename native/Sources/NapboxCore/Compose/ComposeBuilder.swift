@@ -39,6 +39,7 @@ struct ComposeBuilder {
         var hostPorts: [String] = []
         var seed: [String] = []
         var hostServices: [Int] = []
+        var devAccounts: String?
         for (key, value) in top {
             switch key {
             case "services", "name": break // name：napbox 自己给环境命名
@@ -75,7 +76,8 @@ struct ComposeBuilder {
                     else if k == "host_ports" { hostPorts = hostPortNames(v) }
                     else if k == "seed" { seed = strings(v, "x-napbox.seed") }
                     else if k == "host_services" { hostServices = hostServicePorts(v) }
-                    else { issues.append(.unsupported("x-napbox.\(k)：不认识的设置或值（顶层只有 idle_minutes，正整数；host_ports，名字列表；seed，命名卷列表；host_services，本机端口列表）")) }
+                    else if k == "dev_accounts" { devAccounts = devAccountsFile(v) }
+                    else { issues.append(.unsupported("x-napbox.\(k)：不认识的设置或值（顶层只有 idle_minutes，正整数；host_ports，名字列表；seed，命名卷列表；host_services，本机端口列表；dev_accounts，开发账号清单的文件）")) }
                 }
             case "secrets":
                 for (name, v) in value.entries ?? [] {
@@ -166,8 +168,19 @@ struct ComposeBuilder {
             reservedPorts: reserved.isEmpty ? nil : Dictionary(uniqueKeysWithValues: reserved.map { ($0.name, $0.ports) }),
             hostPorts: run != nil || hostPorts.isEmpty ? nil : hostPorts,
             seed: run != nil || seed.isEmpty ? nil : Array(Set(seed)).sorted(),
-            hostServices: hostServices.isEmpty ? nil : hostServices.sorted()
+            hostServices: hostServices.isEmpty ? nil : hostServices.sorted(),
+            devAccounts: run != nil ? nil : devAccounts
         )
+    }
+
+    /// x-napbox.dev_accounts：一个文件路径，相对 compose 所在的目录。文件在不在不在这里查：缺了不影响起环境，
+    /// 由 up、env 的结果每次现查现说（DevAccounts）
+    private mutating func devAccountsFile(_ v: YAMLTree) -> String? {
+        guard let path = v.string, !path.isEmpty else {
+            issues.append(.invalid("x-napbox.dev_accounts：要写一个文件路径（相对 compose 所在的目录），比如 docs/dev-accounts.md"))
+            return nil
+        }
+        return hostPath(path, "x-napbox.dev_accounts")
     }
 
     /// x-napbox.seed 只能列顶层声明过的命名卷，不能重复

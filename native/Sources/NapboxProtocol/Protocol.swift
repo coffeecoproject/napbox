@@ -211,10 +211,15 @@ public struct EnvironmentInfo: Codable, Sendable {
     /// compose（连同 .env、env_file、.napbox.yaml）在上次 up 之后改过时才有：改了哪些文件。环境用的还是那次存下的定义
     /// （唤醒、按 restart 重启照常起；reset 和 develop.watch 的重建不做），重新 up 才生效。只比文件，不比调用方的环境变量
     public var composeChanged: String?
+    /// compose 写了 x-napbox.dev_accounts 时才有：开发账号清单文件的绝对路径，agent 登录开发环境用的账号从这里取
+    public var devAccounts: String?
+    /// 没登记 x-napbox.dev_accounts，或者登记的文件现在不存在（或是目录）时才有：怎么回事、怎么办
+    public var devAccountsError: String?
 
     public init(name: String, owner: String?, state: EnvironmentState, worktree: String, ports: [PortInfo], hostPorts: [HostPortInfo], egress: EgressMode,
                 hostname: String, variables: [String: String], unsetVariables: [String], lastError: String? = nil, serviceExits: [ServiceExit] = [], watchError: String? = nil,
-                snapshotError: String? = nil, seededFrom: SeedSource? = nil, confined: Bool? = nil, composeChanged: String? = nil) {
+                snapshotError: String? = nil, seededFrom: SeedSource? = nil, confined: Bool? = nil, composeChanged: String? = nil,
+                devAccounts: String? = nil, devAccountsError: String? = nil) {
         self.name = name
         self.owner = owner
         self.state = state
@@ -232,6 +237,8 @@ public struct EnvironmentInfo: Codable, Sendable {
         self.seededFrom = seededFrom
         self.confined = confined
         self.composeChanged = composeChanged
+        self.devAccounts = devAccounts
+        self.devAccountsError = devAccountsError
     }
 }
 

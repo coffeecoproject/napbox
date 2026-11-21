@@ -160,6 +160,7 @@ actor Daemon {
             PortInfo(service: $0.service, containerPort: $0.containerPort, hostPort: $0.hostPort, variable: PortVariables.name(of: $0))
         }
         let host = record.hostPorts ?? []
+        let devAccounts = record.definition?.devAccounts
         return EnvironmentInfo(
             name: record.name, owner: record.owner.callerID, state: running[record.name] == nil ? .sleeping : .running,
             worktree: record.worktree,
@@ -172,7 +173,8 @@ actor Daemon {
             watchError: watchError(record, stale: stale),
             snapshotError: record.snapshotSkipped?.summary,
             confined: record.confinedRoot != nil ? true : nil,
-            composeChanged: stale.map { "compose 在\($0.last) 之后改过：\($0.changed)。环境用的还是那次存下的定义，\($0.again) 才生效" }
+            composeChanged: stale.map { "compose 在\($0.last) 之后改过：\($0.changed)。环境用的还是那次存下的定义，\($0.again) 才生效" },
+            devAccounts: devAccounts, devAccountsError: DevAccounts.problem(devAccounts)
         )
     }
 

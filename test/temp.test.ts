@@ -64,6 +64,17 @@ const SICK = `  sick:
     stop_grace_period: 1s
 `;
 
+/** 登记了开发账号清单的 compose：页面测试的临时环境和开发环境一样要登录，up、env 的结果里都带这个文件 */
+const WITH_ACCOUNTS = `x-napbox: {dev_accounts: docs/dev-accounts.md}\n${COMPOSE}`;
+
+/** 写上开发账号清单，返回它的真实路径。napbox 存 compose 里的路径时按 Foundation 的写法，/private/var 会写成 /var，
+ * 所以结果里的路径都先 realpath 再比 */
+function accountsFile(dir: string): string {
+  mkdirSync(path.join(dir, "docs"), { recursive: true });
+  writeFileSync(path.join(dir, "docs/dev-accounts.md"), "# 开发账号\n");
+  return path.join(dir, "docs/dev-accounts.md");
+}
+
 function repo(relative: string, compose: string): string {
   const dir = path.join(work, relative);
   mkdirSync(dir, { recursive: true });
@@ -185,7 +196,8 @@ async function collectEvents(client: NapboxClient, events: EnvironmentEvent[]) {
 describe("临时环境", { concurrency: false }, () => {
   let daemon: Daemon;
   let client: NapboxClient;
-  const cwd = repo("proj", COMPOSE);
+  const cwd = repo("proj", WITH_ACCOUNTS);
+  const accounts = accountsFile(cwd);
   let dev: EnvironmentInfo;
   let t1: EnvironmentInfo;
   let t2: EnvironmentInfo;
@@ -218,6 +230,10 @@ describe("临时环境", { concurrency: false }, () => {
     for (const info of [dev, t1, t2]) assert.equal(await ask(portOf(info)), "from-db", info.name);
     assert.deepEqual(await names(), [dev.name, t1.name, t2.name]);
     assert.equal(readFileSync(path.join(cwd, ".napbox/ports.json"), "utf8"), portsFile);
+    for (const info of [dev, t1, t2]) {
+      assert.equal(info.devAccounts && realpathSync(info.devAccounts), accounts, `${info.name} 的结果里带开发账号清单`);
+      assert.equal(info.devAccountsError, undefined);
+    }
 
     // 同名再 up：还是那一个
     const again = await client.up({ cwd, environment: {}, temp: "t1" });
@@ -237,6 +253,16 @@ describe("临时环境", { concurrency: false }, () => {
     const env = (await cli(cwd, ["env", "--temp", "t1"])).stdout.toString();
     assert.match(env, new RegExp(`127\\.0\\.0\\.1:${portOf(t1)}\\b`));
     assert.doesNotMatch(env, new RegExp(`:${portOf(dev)}\\b`));
+    assert.match(env, /\n# 开发账号清单（x-napbox\.dev_accounts）：(\/[^\n]+)\n$/);
+    assert.equal(realpathSync(/：(\/[^\n]+)\n$/.exec(env)?.[1] ?? ""), accounts);
+    // 清单文件挪走了：不影响环境，env 现查现说（命令行写成注释，eval 照常）
+    rmSync(accounts);
+    const missing = await client.environment({ cwd, temp: "t1" });
+    assert.match(missing.devAccounts ?? "", /\/proj\/docs\/dev-accounts\.md$/);
+    assert.match(missing.devAccountsError ?? "", /开发账号清单 .*docs\/dev-accounts\.md 不存在/);
+    assert.match((await cli(cwd, ["env"])).stdout.toString(), /^# x-napbox\.dev_accounts 登记的开发账号清单 .* 不存在/m);
+    accountsFile(cwd);
+    assert.equal((await client.environment({ cwd })).devAccountsError, undefined);
     // 日志：只对 t1 说一句话，只有 t1 的日志里有
     const logs = async (...temp: string[]) => (await cli(cwd, ["logs", ...temp, "db"])).stdout.toString();
     await tell(portOf(t1), "说给-t1");
@@ -394,6 +420,9 @@ describe("napbox run", { concurrency: false }, () => {
     idle = await client.up({ cwd: repo("idle", `x-napbox: {idle_minutes: 1}\n${COMPOSE}`), environment: {}, temp: "left-behind" });
     idleDirectory = directories().find((d) => !existing.includes(d)) ?? "";
     assert.notEqual(idleDirectory, "", "闲置的临时环境有自己的数据目录");
+    // 没登记开发账号清单的项目：照常起，结果里提一句要补（每个项目都要有）
+    assert.equal(idle.devAccounts, undefined);
+    assert.match(idle.devAccountsError ?? "", /没有登记开发账号清单（x-napbox\.dev_accounts）/);
     dev = await client.up({ cwd, environment: {} });
   });
   after(async () => {
@@ -577,7 +606,8 @@ describe("MCP 工具：临时环境和 run", { concurrency: false }, () => {
   let daemon: Daemon;
   let client: NapboxClient;
   let mcp: McpClient;
-  const cwd = repo("mcpproj", COMPOSE);
+  const cwd = repo("mcpproj", WITH_ACCOUNTS);
+  const accounts = accountsFile(cwd);
   let dev: EnvironmentInfo;
   let recycledBefore = 0;
   const names = async () => (await client.status()).environments.map((e) => e.name).sort();
@@ -624,6 +654,7 @@ describe("MCP 工具：临时环境和 run", { concurrency: false }, () => {
 
     assert.equal((await mcp.tool("env", { temp: "m1" })).value.name, m1.name);
     assert.equal((await mcp.tool("env")).value.name, dev.name);
+    for (const info of [dev, m1, (await mcp.tool("env", { temp: "m1" })).value]) assert.equal(realpathSync(info.devAccounts), accounts);
     // 日志：只对 m1 说一句话，只有 m1 的日志里有
     const logs = async (temp?: string) => (await mcp.tool("logs", { temp, service: "db" })).value.logs as string;
     await tell(m1.ports[0]?.hostPort as number, "说给-m1");

@@ -270,6 +270,26 @@ test("会话开始的说明：服务的端口、本机程序用的端口和浏�
   assert.ok(note.includes("db:5432 → 127.0.0.1:41001（变量 NAPBOX_DB_5432）"));
   assert.ok(note.includes("server → 端口 41002（变量 NAPBOX_HOST_SERVER"));
   assert.ok(note.includes("页面地址用这个环境的主机名 main--demo.localhost"));
+  assert.doesNotMatch(note, /开发账号/, "没登记开发账号清单就不提");
+});
+
+test("会话开始的说明：登记了开发账号清单就说在哪，文件没了照 napboxd 的说明转述", () => {
+  const base = {
+    name: "demo/main",
+    state: "running" as const,
+    worktree: "/demo",
+    ports: [],
+    hostPorts: [],
+    egress: "open" as const,
+    hostname: "main--demo.localhost",
+    variables: {},
+    unsetVariables: [],
+    serviceExits: [],
+  };
+  const note = describeEnvironment({ ...base, devAccounts: "/demo/docs/dev-accounts.md" });
+  assert.ok(note.includes("开发账号在 /demo/docs/dev-accounts.md，从这里取，不问用户"));
+  const missing = "x-napbox.dev_accounts 登记的开发账号清单 /demo/docs/dev-accounts.md 不存在：……";
+  assert.ok(describeEnvironment({ ...base, devAccounts: "/demo/docs/dev-accounts.md", devAccountsError: missing }).includes(missing));
 });
 
 test("命令入口：别的命令交给原生命令行，退出码和输出都是它的", () => {

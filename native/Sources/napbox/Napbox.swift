@@ -68,6 +68,8 @@ struct Status: ParsableCommand {
             if let error = env.lastError { print("  最近出错：\(error)") }
             if let error = env.snapshotError { print("  \(error)") }
             if let changed = env.composeChanged { print("  \(changed)") }
+            if let file = env.devAccounts { print("  开发账号清单：\(file)") }
+            if let error = env.devAccountsError { print("  \(error)") }
         }
     }
 }
@@ -174,7 +176,7 @@ struct TargetOptions: ParsableArguments {
 }
 
 struct Env: ParsableCommand, RawOutput {
-    static let configuration = CommandConfiguration(abstract: "输出当前 worktree 环境的端口变量（export NAPBOX_API_3100=127.0.0.1:41217，给浏览器的 NAPBOX_API_3100_SITE=feat-x--crocwork.localhost:41217，主机名 NAPBOX_HOSTNAME），可以直接 eval \"$(napbox env)\"。不唤醒环境；出错时的 JSON 写到标准错误。")
+    static let configuration = CommandConfiguration(abstract: "输出当前 worktree 环境的端口变量（export NAPBOX_API_3100=127.0.0.1:41217，给浏览器的 NAPBOX_API_3100_SITE=feat-x--crocwork.localhost:41217，主机名 NAPBOX_HOSTNAME），可以直接 eval \"$(napbox env)\"；compose 登记了开发账号清单（x-napbox.dev_accounts）时最后有一行 # 注释写着它在哪。不唤醒环境；出错时的 JSON 写到标准错误。")
 
     @OptionGroup var options: TargetOptions
 
@@ -183,6 +185,9 @@ struct Env: ParsableCommand, RawOutput {
         let info = try Output.call(Method.environment, params: try Wire.value(params), as: EnvironmentInfo.self)
         // 值只有 127.0.0.1:端口、主机名:端口、主机名或端口号（主机名只有小写字母、数字、- 和 .），变量名只有大写字母、数字和下划线，不用转义
         for (name, value) in info.variables.sorted(by: { $0.key < $1.key }) { print("export \(name)=\(value)") }
+        // 写成 shell 注释：eval 时不起作用，人和 agent 读输出时看得到
+        if let file = info.devAccounts { print("# 开发账号清单（x-napbox.dev_accounts）：\(file)") }
+        if let error = info.devAccountsError { print("# \(error)") }
     }
 }
 
