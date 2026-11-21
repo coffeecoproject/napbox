@@ -48,7 +48,7 @@ public struct LoadedCompose: Sendable {
     /// compose 的项目名（规则见 ComposeLoader.projectName）。napbox save 给没写 image 的服务起镜像名时用它，
     /// 和 docker compose build 起的名字一样；环境的名字不用它，由 napbox 按仓库目录自己起。
     public var name: String
-    /// 读过的文件：compose 文件、项目目录的 .env（没有也记）、env_file（ComposeSource 用）
+    /// 读过的文件：compose 文件、项目目录的 .env（没有也记，只比定义用到的变量）、env_file（ComposeSource 用）
     public var files: [ComposeSource.File]
 }
 
@@ -75,7 +75,6 @@ public enum ComposeLoader {
         }
         guard unreadable.isEmpty else { throw ComposeError(unreadable) }
 
-        var dotEnv: [String: String] = [:]
         let dotEnvURL = projectDirectory.appending(path: ".env")
         let dotEnvText: String?
         do {
@@ -83,12 +82,16 @@ public enum ComposeLoader {
         } catch {
             throw ComposeError([error])
         }
-        var files = texts.map { ComposeSource.File(path: $0.url.path, text: $0.text) }
-        files.append(ComposeSource.File(path: dotEnvURL.path, digest: dotEnvText.map(ComposeSource.digest)))
-        if let text = dotEnvText {
-            for (k, v) in try DotEnv.parse(text, file: dotEnvURL.path, lookup: { input.callerEnvironment[$0] }) { dotEnv[k] = v }
+        let dotEnvParsed = try dotEnvText.map { text throws(ComposeError) in
+            try DotEnv.read(text, file: dotEnvURL.path, lookup: { input.callerEnvironment[$0] })
         }
-        let given: @Sendable (String) -> String? = { [dotEnv] name in input.callerEnvironment[name] ?? dotEnv[name] }
+        let dotEnv = Dictionary(dotEnvParsed?.values ?? [], uniquingKeysWith: { _, last in last })
+        // 定义取过的变量（调用方给的也记）：.env 只比这些，没用到的行改了不算 compose 改过
+        var used: Set<String> = []
+        let given: (String) -> String? = { name in
+            used.insert(name)
+            return input.callerEnvironment[name] ?? dotEnv[name]
+        }
 
         var issues: [ComposeIssue] = []
         var trees: [(file: String, tree: YAMLTree)] = []
@@ -100,7 +103,7 @@ public enum ComposeLoader {
             }
         }
         let composeProjectName = projectName(trees.map(\.tree), directory: projectDirectory, given: given)
-        let lookup: @Sendable (String) -> String? = { name in
+        let lookup: (String) -> String? = { name in
             if PortReferences.isReference(name) { return PortReferences.placeholder(name) }
             return name == "COMPOSE_PROJECT_NAME" ? composeProjectName : given(name)
         }
@@ -123,12 +126,15 @@ public enum ComposeLoader {
         let project = builder.build(merged)
         guard builder.issues.isEmpty, var project else { throw ComposeError(builder.issues) }
         project.unsetVariables = interpolator.missing
-        return LoadedCompose(project: project, name: composeProjectName, files: files + builder.readFiles)
+        let dotEnvFile = ComposeSource.File(path: dotEnvURL.path, text: dotEnvText, entries: dotEnvParsed?.entries ?? [],
+                                            names: dotEnvParsed?.closure(of: used) ?? used)
+        let files = texts.map { ComposeSource.File(path: $0.url.path, text: $0.text) } + [dotEnvFile] + builder.readFiles
+        return LoadedCompose(project: project, name: composeProjectName, files: files)
     }
 
     /// `${COMPOSE_PROJECT_NAME}` 的值，规则和 compose 一样：调用方环境或 .env 里给的；没给就是 compose 最外层的 name
     /// （后面的文件优先）；再没有就是项目目录名，只留小写字母、数字、`-`、`_`，开头的 `-`、`_` 去掉。
-    private static func projectName(_ trees: [YAMLTree], directory: URL, given: @escaping @Sendable (String) -> String?) -> String {
+    private static func projectName(_ trees: [YAMLTree], directory: URL, given: @escaping (String) -> String?) -> String {
         if let name = given("COMPOSE_PROJECT_NAME"), !name.isEmpty { return name }
         for tree in trees.reversed() {
             if let written = tree["name"]?.string, let name = try? Interpolator(lookup: given).interpolate(written), !name.isEmpty {
@@ -219,24 +225,32 @@ public enum ComposeFiles {
     }
 
     /// `COMPOSE_FILE` 里列的路径，没设是空的。分隔符是 `:`，`COMPOSE_PATH_SEPARATOR` 可以换。
-    /// 两个变量都是调用方环境里的优先，其次是 cwd 的 .env 里的。
+    /// 两个变量都是调用方环境里的优先，其次是 cwd 的 .env 里的。cwd 的 .env 只比这两个变量
     private static func composeFileVariable(_ environment: [String: String], cwd: URL,
                                             access: HostAccess, seen: Seen) throws(NapboxError) -> [String] {
-        var dotEnv: [String: String] = [:]
         let dotEnvURL = cwd.appending(path: ".env")
-        if let text = try readText(dotEnvURL, access: access, seen: seen) {
-            do {
-                for (k, v) in try DotEnv.parse(text, file: dotEnvURL.path, lookup: { environment[$0] }) { dotEnv[k] = v }
-            } catch {
-                throw error.napboxError
-            }
+        let text: String?
+        do {
+            text = try access.readText(dotEnvURL.path, written: dotEnvURL.path, ".env")
+        } catch {
+            throw ComposeError([error]).napboxError
         }
+        let parsed: DotEnv.Parsed?
+        do {
+            parsed = try text.map { text throws(ComposeError) in try DotEnv.read(text, file: dotEnvURL.path, lookup: { environment[$0] }) }
+        } catch {
+            throw error.napboxError
+        }
+        let names: Set<String> = ["COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR"]
+        seen.files.append(ComposeSource.File(path: dotEnvURL.path, text: text, entries: parsed?.entries ?? [],
+                                             names: parsed?.closure(of: names) ?? names))
+        let dotEnv = Dictionary(parsed?.values ?? [], uniquingKeysWith: { _, last in last })
         func value(_ name: String) -> String? { (environment[name] ?? dotEnv[name]).flatMap { $0.isEmpty ? nil : $0 } }
         guard let files = value("COMPOSE_FILE") else { return [] }
         return files.components(separatedBy: value("COMPOSE_PATH_SEPARATOR") ?? ":").filter { !$0.isEmpty }
     }
 
-    /// 读 .napbox.yaml、cwd 的 .env：不存在是 nil
+    /// 读 .napbox.yaml：不存在是 nil
     private static func readText(_ url: URL, access: HostAccess, seen: Seen) throws(NapboxError) -> String? {
         do {
             let text = try access.readText(url.path, written: url.path, url.lastPathComponent)
