@@ -115,7 +115,7 @@ export const tools: readonly Tool[] = [
     name: "up",
     title: "启动环境",
     description:
-      "用项目的 compose 文件启动当前 worktree 的开发环境（数据库、对象存储、后端等），不用 Docker，每个 worktree 一套，端口不冲突。等服务都就绪后返回端口和变量。同一个环境的端口固定不变（休眠、唤醒、再次 up、换 profile 都一样），down 之后才释放。已在运行时马上返回。第一次可能要拉镜像、构建镜像，比较慢。测试要一套用完就扔的服务（比如空的数据库）时传 temp，代替 docker run。",
+      "用项目的 compose 文件启动当前 worktree 的开发环境（数据库、对象存储、后端等），不用 Docker，每个 worktree 一套，端口不冲突。等服务都就绪后返回端口和变量。同一个环境的端口固定不变（休眠、唤醒、再次 up、换 profile 都一样），down 之后才释放。已在运行时马上返回。第一次可能要拉镜像、构建镜像，比较慢。测试要一套用完就扔的服务（比如空的数据库）时传 temp，代替 docker run。compose 登记了开发账号清单（x-napbox.dev_accounts）时结果里有 devAccounts，要登录页面时从那个文件取账号，不问用户。",
     input: z.strictObject({
       directory,
       files: z.array(z.string()).optional().describe("compose 文件，按顺序合并。不写就自动查找。"),
@@ -187,7 +187,7 @@ export const tools: readonly Tool[] = [
     name: "env",
     title: "查看环境",
     description:
-      "当前 worktree 环境的状态、端口和变量（比如 NAPBOX_API_3100=127.0.0.1:41217）。不唤醒环境。代码连服务时用这里的地址；浏览器打开的页面地址用 NAPBOX_API_3100_SITE（比如 feat-x--crocwork.localhost:41217，每个环境的主机名不同，cookie 不串），本机程序的端口拼浏览器地址用 NAPBOX_HOSTNAME。compose 写了 x-napbox.host_ports 时还有 NAPBOX_HOST_<名字>=端口号，给项目在本机跑的程序自己监听。",
+      "当前 worktree 环境的状态、端口和变量（比如 NAPBOX_API_3100=127.0.0.1:41217）。不唤醒环境。代码连服务时用这里的地址；浏览器打开的页面地址用 NAPBOX_API_3100_SITE（比如 feat-x--crocwork.localhost:41217，每个环境的主机名不同，cookie 不串），本机程序的端口拼浏览器地址用 NAPBOX_HOSTNAME。compose 写了 x-napbox.host_ports 时还有 NAPBOX_HOST_<名字>=端口号，给项目在本机跑的程序自己监听。devAccounts 是项目登记的开发账号清单（x-napbox.dev_accounts），要登录页面时从那个文件取账号。",
     input: z.strictObject({ directory, temp }),
     annotations: READ,
     async run(args, context) {

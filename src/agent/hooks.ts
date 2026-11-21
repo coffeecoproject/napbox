@@ -72,6 +72,8 @@ export function describeEnvironment(info: EnvironmentInfo): string {
   if (info.lastError) lines.push(`最近出错：${info.lastError}`);
   if (info.snapshotError) lines.push(info.snapshotError);
   if (info.composeChanged) lines.push(info.composeChanged);
+  if (info.devAccounts) lines.push(`登录开发环境用的开发账号在 ${info.devAccounts}，从这里取，不问用户。`);
+  if (info.devAccountsError) lines.push(info.devAccountsError);
   if (info.unsetVariables.length) {
     lines.push(`compose 里用到但没有值的变量：${info.unsetVariables.join("、")}`);
   }

@@ -523,6 +523,38 @@ extension [ComposeIssue] {
         #expect(try issues(["compose.yaml": "x-napbox: {host_services: {a: 1}}\nservices:\n  a: {image: alpine}\n"]).mentions("x-napbox.host_services：要是列表"))
     }
 
+    /// x-napbox.dev_accounts：相对 compose 所在的目录换成绝对路径；文件不存在不报错（结果里现查现说）；run 不留；
+    /// 不是一个路径的报错；没写的定义和原来一样
+    @Test func devAccounts() throws {
+        let files = [
+            "deploy/compose.yaml": "x-napbox: {dev_accounts: ../docs/dev-accounts.md}\nservices:\n  a: {image: alpine}\n",
+            "docs/dev-accounts.md": "# 开发账号\n",
+        ]
+        let (found, ran) = try withProject(files) { dir in
+            let input = { (run: ComposeRun?) in ComposeInput(files: [dir.appending(path: "deploy/compose.yaml")], callerEnvironment: [:], profiles: [], run: run) }
+            return (try ComposeLoader.load(input(nil)).devAccounts, try ComposeLoader.load(input(ComposeRun(service: "a"))).devAccounts)
+        }
+        #expect(found?.hasSuffix("/docs/dev-accounts.md") == true && found?.hasPrefix("/") == true && found?.contains("..") == false, "\(found ?? "nil")")
+        #expect(ran == nil)
+        #expect(try load(["compose.yaml": "x-napbox: {dev_accounts: missing.md}\nservices:\n  a: {image: alpine}\n"]).devAccounts?.hasSuffix("/missing.md") == true)
+        #expect(try load(["compose.yaml": "services:\n  a: {image: alpine}\n"]).devAccounts == nil)
+        for bad in ["[a.md]", "''", "{file: a.md}"] {
+            let found = try issues(["compose.yaml": "x-napbox: {dev_accounts: \(bad)}\nservices:\n  a: {image: alpine}\n"])
+            #expect(found.mentions("x-napbox.dev_accounts：要写一个文件路径"), "\(bad)")
+        }
+    }
+
+    /// 登记的开发账号清单：有是 nil；不存在、是目录时说明里有路径和怎么办
+    @Test func devAccountsProblem() throws {
+        try withProject(["docs/dev-accounts.md": "# 开发账号\n"]) { dir in
+            let file = dir.appending(path: "docs/dev-accounts.md").path
+            #expect(DevAccounts.problem(file) == nil)
+            let missing = DevAccounts.problem(dir.appending(path: "docs/nope.md").path)
+            #expect(missing?.contains("docs/nope.md 不存在") == true && missing?.contains("「开发账号」") == true, "\(missing ?? "nil")")
+            #expect(DevAccounts.problem(dir.appending(path: "docs").path)?.contains("是目录") == true)
+        }
+    }
+
     /// x-napbox.seed：只能列顶层声明的命名卷，按名字排序；不认识、重复的报错；run 不留；没写的定义和原来一样
     @Test func seed() throws {
         let files = ["compose.yaml": """

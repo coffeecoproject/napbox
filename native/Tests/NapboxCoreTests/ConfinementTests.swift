@@ -176,6 +176,12 @@ private func compose(_ service: String) -> [String: String] {
         #expect(error?.message.contains("x-napbox.host_services") == true, "\(error?.message ?? "没有报错")")
     }
 
+    /// confine 的环境登记的开发账号清单也要在代码目录以内：结果里会说这个路径上有没有文件，越界的就成了探宿主机文件的办法
+    @Test func devAccountsOutside() throws {
+        try rejects(["copy/compose.yaml": "x-napbox: {dev_accounts: ../outside/accounts.md}\nservices:\n  app: {image: busybox}\n"],
+                    mentioning: ["x-napbox.dev_accounts", "../outside/accounts.md"])
+    }
+
     /// 目录以内的写法都能读，存进定义的是真实路径；Dockerfile 和不受限时一样存相对 context 的写法
     @Test func insideLoads() throws {
         let box = try Sandbox([

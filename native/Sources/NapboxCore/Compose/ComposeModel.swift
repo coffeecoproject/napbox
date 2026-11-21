@@ -26,6 +26,9 @@ public struct ComposeProject: Codable, Equatable, Sendable {
     /// 服务连 host.docker.internal:<端口>，由 napboxd 在本机替它连过去（HostServices），出网模式是 none 时不放行。
     /// 别的本机端口、局域网照样连不到。没写是 nil；confine 的环境不能写
     public var hostServices: [Int]? = nil
+    /// x-napbox.dev_accounts：仓库里写开发账号清单的文件（固定的开发账号、开发登录怎么用），绝对路径。
+    /// napbox 不读它，只在 up、env 的结果里告诉 agent 去哪拿账号（DevAccounts）。没写是 nil；napbox run 不留
+    public var devAccounts: String? = nil
 
     public func service(_ name: String) -> Service? { services.first { $0.name == name } }
 
