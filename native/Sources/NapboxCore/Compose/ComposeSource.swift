@@ -1,6 +1,7 @@
 // 环境的定义是从哪些文件读出来的。up、create 时记进登记，之后看这些文件在那次之后有没有改过：
 // 唤醒、watch 重建、reset 用的都是那次存下的定义，改了 compose 要重新 up 才生效（napboxd 的 composeChanges）。
 // 只比文件，不比调用方的环境变量：唤醒是连接触发的，拿不到那些变量。
+// .env 只比定义用到的变量：它常常同时是应用自己的配置，没用到的行改了不影响定义。
 import CryptoKit
 import Foundation
 
@@ -11,10 +12,19 @@ public struct ComposeSource: Codable, Equatable, Sendable {
         public var path: String
         /// 当时内容的 sha256；看过但不存在的是 nil（之后冒出来同样算改过，比如新加了 compose.override.yaml）
         public var digest: String?
+        /// .env：只比这几个变量。变量名 → 文件里给它赋值的那几行（替换变量之前的写法）的 sha256，文件里没有它也记。
+        /// nil 是整份比（compose 文件、env_file、.napbox.yaml）
+        public var variables: [String: String]?
 
-        public init(path: String, digest: String?) {
+        public init(path: String, digest: String?, variables: [String: String]? = nil) {
             self.path = path
             self.digest = digest
+            self.variables = variables
+        }
+
+        /// .env 只记 names 这几个变量（定义用到的，和它们的值里用到的同一文件里的变量）
+        init(path: String, text: String?, entries: [DotEnv.Entry], names: Set<String>) {
+            self.init(path: path, digest: text.map(ComposeSource.digest), variables: ComposeSource.variables(names, in: entries))
         }
 
         /// 读到了内容的
@@ -43,7 +53,8 @@ public struct ComposeSource: Codable, Equatable, Sendable {
     public var files: [File]
 
     /// - seen：同一个文件碰过几次的（找的时候看过、后来又读了）只记一条，留读到的内容；路径留先给的那个写法。
-    ///   是不是同一个文件按 located 认，不按字面：启动目录和找到 compose 的目录可能是同一个地方的两种写法
+    ///   是不是同一个文件按 located 认，不按字面：启动目录和找到 compose 的目录可能是同一个地方的两种写法。
+    ///   只比变量的两次（项目目录和启动目录是同一个 .env）合起来比两边的变量；有一次要整份比（.env 又是 env_file）就整份比
     public init(_ seen: [File]) {
         var files: [File] = []
         var located: [String] = []
@@ -51,6 +62,11 @@ public struct ComposeSource: Codable, Equatable, Sendable {
             let place = Self.located(file.path)
             if let i = located.firstIndex(of: place) {
                 if let digest = file.digest { files[i].digest = digest }
+                if let mine = files[i].variables, let theirs = file.variables {
+                    files[i].variables = mine.merging(theirs) { kept, _ in kept }
+                } else {
+                    files[i].variables = nil
+                }
             } else {
                 files.append(file)
                 located.append(place)
@@ -72,9 +88,17 @@ public struct ComposeSource: Codable, Equatable, Sendable {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// 每个变量在文件里的写法的摘要：给它赋值的几行按顺序连起来，没有就是空的
+    static func variables(_ names: Set<String>, in entries: [DotEnv.Entry]) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: names.map { name in
+            (name, digest(entries.filter { $0.key == name }.map(\.written).joined(separator: "\u{0}")))
+        })
+    }
+
     /// 现在和记下的不一样的文件，按记下的顺序。读法和那次一样（access）
     public func changes(access: HostAccess) -> [Change] {
         files.compactMap { file -> Change? in
+            if let variables = file.variables { return Self.variableChange(file, variables, access: access) }
             guard let recorded = file.digest else {
                 return access.present(file.path) ? Change(path: file.path, kind: .added) : nil
             }
@@ -87,6 +111,22 @@ public struct ComposeSource: Codable, Equatable, Sendable {
             guard let text else { return Change(path: file.path, kind: .removed) }
             return Self.digest(text) == recorded ? nil : Change(path: file.path, kind: .modified)
         }
+    }
+
+    /// 只比变量的 .env：记下的变量写法都没变就不算改过。有看不懂的行算改过（再 up 会报错）
+    private static func variableChange(_ file: File, _ variables: [String: String], access: HostAccess) -> Change? {
+        let text: String?
+        do {
+            text = try access.readText(file.path, written: file.path, "")
+        } catch {
+            return Change(path: file.path, kind: .unreadable)
+        }
+        if let text {
+            guard let entries = try? DotEnv.entries(text, file: file.path) else { return Change(path: file.path, kind: .modified) }
+            guard Self.variables(Set(variables.keys), in: entries) != variables else { return nil }
+            return Change(path: file.path, kind: file.digest == nil ? .added : .modified)
+        }
+        return Self.variables(Set(variables.keys), in: []) == variables ? nil : Change(path: file.path, kind: .removed)
     }
 
     /// 给人看的一串：改过的文件，在 directory 里面的写相对路径。没改过是 nil

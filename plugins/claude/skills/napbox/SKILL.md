@@ -25,6 +25,7 @@ napbox 按项目的 compose 文件给每个 worktree 起一套隔离的服务。
 - `ports` 只写容器端口（`- "5432"`），不写宿主机端口，宿主机端口由 napbox 分配。
 - 程序从环境变量读服务的地址和端口，不给默认端口；没设就报错退出。启动脚本、测试脚本从 `npx napbox up` 或 `npx napbox env` 的 JSON 里取地址，传给程序。
 - 建库、建角色、跑迁移写成一次性服务，见下面「服务启动前要先建库」。
+- 要登录的项目，开发环境带一套固定的开发账号和开发登录，见下面「开发账号」。
 - 脚本里不调 `docker`，也不调苹果的 `container` 这类别的容器工具：要用完就扔的库用 `npx napbox up --temp`，要单独跑一次某个服务用 `npx napbox run`。README 里写这些命令，不写 `docker compose`。
 - 要发到 x86 服务器的镜像：服务写 `platform: linux/amd64`，发版脚本用 `npx napbox save -o images.tar` 构建并导出，不用 `docker build`、`container build`。包是 `docker image load` 能读的 tar，镜像名是服务的 `image`，输出的 JSON 里有每个镜像的 digest。上传、部署还是项目自己的脚本做。
 - 测试用的一次性数据库，数据也放命名卷，和开发库一样，不用 `tmpfs` 内存盘：临时环境的卷随环境一起删；命名卷是标准的 ext4，速度和内存盘相近；内存盘里的数据算环境的内存，库大了会把别的服务挤掉。
@@ -74,13 +75,23 @@ napbox 按项目的 compose 文件给每个 worktree 起一套隔离的服务。
 - **环境里的服务要用本机上的程序**（比如本机 `127.0.0.1` 上的模型反代）：不要让那个程序改成监听 `0.0.0.0`，也不要把本机的登录凭据挂进环境。在 compose 顶层写 `x-napbox: {host_services: [8317]}`（列本机端口号），服务连 `host.docker.internal:8317`（和 Docker Desktop 同名），napboxd 在本机替它连 `127.0.0.1:8317`；本机别的端口、局域网照样连不到。列了的程序这个环境里任何代码都能用，所以只列真要的，先和用户确认；出网模式 `none` 时连它会被拒绝；confine 的环境不能列。端口因人而异时写成变量：`host_services: ["${CODEX_PROXY_PORT:-8317}"]`。程序要的密钥按下一条放。
 - **服务要用密钥**（API key、令牌这类不进 git 的值）：不写进 compose，也不靠调用方的环境变量（用工具 `up`、自动唤醒时带不进去）。服务用 `env_file: [{path: ./本地文件.env, required: false}]` 读一个不进 git 的文件，缺了照样能起。改了里面的值要再调一次 `up`。新 worktree 里的这份文件由开 worktree 的工具带过去（比如 Claude Code 的 `.worktreeinclude`），不要写在启动脚本里拷。
 - **compose 文件不在默认位置**：给 `up` 传 `files`，或者在 worktree 根目录写 `.napbox.yaml`，内容是 `compose: server/compose.yaml`。
-- **改了 compose**（或它读的 `.env`、`env_file`、`.napbox.yaml`）：再调一次 `up`，会按新定义重建。没调之前环境一直用上次 `up` 存下的定义，自动唤醒不会重读 compose；`status`、`env` 的结果里 `composeChanged` 写着哪些文件改过。这时 `reset` 报 `compose_changed`，`develop.watch` 该重建的那次不做（`watchError` 里有说明，下次 `up` 会补上构建）：都是先 `up`。
+- **改了 compose**（或它读的 `env_file`、`.napbox.yaml`，`.env` 里 compose 用到的变量；没用到的行改了不算）：再调一次 `up`，会按新定义重建。没调之前环境一直用上次 `up` 存下的定义，自动唤醒不会重读 compose；`status`、`env` 的结果里 `composeChanged` 写着哪些文件改过。这时 `reset` 报 `compose_changed`，`develop.watch` 该重建的那次不做（`watchError` 里有说明，下次 `up` 会补上构建）：都是先 `up`。
 - **改了 Dockerfile 或打进镜像的文件**：给 `up` 传 `build: true`，和 `docker compose up --build` 一样。不传时只在镜像还没有时构建。新起的临时环境 `up` 时会自己构建，不用另外先构建一遍：构建出的镜像只归这个环境，`down` 时一起删。源码挂载进容器的文件不用重新构建。
 - **compose 写了 `develop.watch`**：`up` 后就生效，不用 `docker compose watch`。改文件自动同步、重建、重启，休眠期间改的唤醒时补上。觉得没同步时看 `status` 的 `watchError`。
 - **`image_build_failed`**：错误信息里有构建输出的最后几十行和完整日志的路径。修好 Dockerfile 后传 `build: true` 再调 `up`。失败不影响已经在跑的环境。
 - **服务启动前要先建库、建角色、跑迁移**：写成一次性服务（`restart: "no"`，做完就退出），后端用 `depends_on` 的 `condition: service_completed_successfully` 等它跑完。不要让后端连不上就退出、靠 `restart` 重试：napbox 里一个服务按 `restart` 重启，整个环境连数据库一起重启，会一直重来。数据库的 `healthcheck` 要走 TCP（比如 `pg_isready -h 127.0.0.1`），postgres 第一次初始化时只开本地 socket 的临时服务也会让 socket 检查通过。
 - **要清空数据**：`reset` 只清指定的数据卷，旧数据保留 7 天。
 - **分支要主目录的真实数据**（账号、附件，新库只有表登录不了）：不要自己 pg_dump、逐表复制。在 compose 顶层写 `x-napbox: {seed: [pgdata, s3data]}`（列要带过去的命名卷），新 worktree 第一次 `up` 时自动从主目录环境的快照复制这些卷，迁移这类一次性服务在复制来的数据上重跑，`up` 的结果里 `seededFrom` 写着数据是哪个环境、什么时候的。快照是主目录环境正常停下（闲置休眠、`sleep`）时拍的，复制不碰正在运行的主目录，拿到的是它上次停下时的数据。已有环境要换成主目录现在的快照：`reset` 给这些卷、`from` 给主目录的路径。报 `snapshot_not_found` 是主目录还没留下快照：等它闲置休眠；要马上拍就在主目录 `sleep` 一次，但这会断开主目录的连接、结束在跑的命令，先问用户主目录有没有在跑测试。报错或主目录 `status` 的 `snapshotError` 写着上次停下没拍成的原因时，先处理它再 `sleep`：常见的是某个服务过了 `stop_grace_period`（没写是 10 秒）还没退出、被强制结束——先查它为什么停得慢（日志里停下那段），能关掉的等待（比如单机用不上的集群下线等待）先关掉，剩下的才给它设更长的 `stop_grace_period`。
+- **开发账号**（人换了分支要登录、agent 要登录验证页面）：每个环境的主机名和端口都不一样，浏览器和钥匙串存的密码到别的分支不会自动填出来，所以账号由项目固定下来，不要每次问用户要。
+  - 每次 `up` 都保证这套账号在：写成迁移后面的一次性服务（或迁移的最后一步），没有就建，有就把密码、角色、启用状态恢复成固定值。从主目录复制来的库、空库都一样能登。
+  - 一个最高权限的账号，加上每种常用角色一个。密码是只用在本机开发库的固定值，不和任何真实账号重复，不用真实用户的信息。
+  - 最高权限的账号挂一个只给开发账号的角色，每次 `up` 按程序里现有的全部权限重刷，后来新加的权限下次起环境就有；不要挂成某个真实岗位、真实的负责人。
+  - 账号清单写在仓库里一个固定的文件（比如 `docs/dev-accounts.md`），项目说明（AGENTS.md、CLAUDE.md）写一句在哪。agent 从这里取账号，不问用户。
+  - 开发模式下登录页给一个开发登录（选角色一键登录，或者预填账号）。agent 用登录接口拿会话，不在页面上逐字输密码。
+  - 一键登录只替人输那个固定的开发密码：账号的密码不是它、要改初始密码、被锁的都不让登，所以登不了清单外的人。
+  - 开发登录和这套账号只在开发环境有：后端按 compose 里只给开发环境设的变量判断（比如 `DEV_LOGIN: "1"`），没设就是关的，只藏前端按钮不算；页面测试的 compose、服务器上都不设，正式的迁移里不建这些账号；写一条测试，确认没开时开发登录的接口拒绝。页面测试照旧用自己建的测试账号，测真实的登录流程。
+  - 最高权限只用来准备数据、排查问题；验证权限相关的功能用对应角色的账号，不然权限问题测不出来。
+  - 只能靠外部登录的（微信授权、短信验证码），开发环境要有对应的假登录，做法先和用户确认。
 - **测试要一套用完就扔的服务**（比如一个空的数据库，以前会用 `docker run` 起）：给 `up` 传 `temp`（自己起个名字）。它在开发环境之外另起一个临时环境，返回它自己的端口；`env`、`logs`、`exec`、`egress` 传同一个 `temp` 就是操作它。用完调 `down` 传同一个 `temp`，数据直接删掉。临时环境不休眠，闲置了自己销毁，也没有 `sleep`、`reset`。
 - **要单独跑一次某个服务**（测试、检查，以前会用 `docker compose run`）：用 `run` 工具。它临时起一个环境、在前台跑这个服务、跑完销毁，返回退出码和输出。
 - **把这两件事写进项目的脚本**：对应的命令行是 `npx napbox up --temp <名字>`、`npx napbox down --temp <名字>` 和 `npx napbox run <服务> [-- 命令]`，`run` 的退出码和那个服务一样。
