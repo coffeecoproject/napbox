@@ -126,7 +126,7 @@ export const EnvironmentInfo = z.object({
   composeChanged: z.string().optional(),
   /** compose 写了 x-napbox.dev_accounts 时才有：开发账号清单文件的绝对路径，登录开发环境的账号从这里取 */
   devAccounts: z.string().optional(),
-  /** 登记了 devAccounts、但那个文件现在不存在（或是目录）时才有：怎么回事、怎么办 */
+  /** 没登记 x-napbox.dev_accounts，或者登记的文件现在不存在（或是目录）时才有：怎么回事、怎么办 */
   devAccountsError: z.string().optional(),
 });
 

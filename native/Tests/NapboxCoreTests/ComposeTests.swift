@@ -544,8 +544,10 @@ extension [ComposeIssue] {
         }
     }
 
-    /// 登记的开发账号清单：有是 nil；不存在、是目录时说明里有路径和怎么办
+    /// 登记的开发账号清单：有是 nil；不存在、是目录时说明里有路径和怎么办；没登记也要说（每个项目都要有）
     @Test func devAccountsProblem() throws {
+        let undeclared = DevAccounts.problem(nil)
+        #expect(undeclared?.contains("没有登记开发账号清单") == true && undeclared?.contains("x-napbox: {dev_accounts:") == true, "\(undeclared ?? "nil")")
         try withProject(["docs/dev-accounts.md": "# 开发账号\n"]) { dir in
             let file = dir.appending(path: "docs/dev-accounts.md").path
             #expect(DevAccounts.problem(file) == nil)

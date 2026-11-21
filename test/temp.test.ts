@@ -418,6 +418,9 @@ describe("napbox run", { concurrency: false }, () => {
     idle = await client.up({ cwd: repo("idle", `x-napbox: {idle_minutes: 1}\n${COMPOSE}`), environment: {}, temp: "left-behind" });
     idleDirectory = directories().find((d) => !existing.includes(d)) ?? "";
     assert.notEqual(idleDirectory, "", "闲置的临时环境有自己的数据目录");
+    // 没登记开发账号清单的项目：照常起，结果里提一句要补（每个项目都要有）
+    assert.equal(idle.devAccounts, undefined);
+    assert.match(idle.devAccountsError ?? "", /没有登记开发账号清单（x-napbox\.dev_accounts）/);
     dev = await client.up({ cwd, environment: {} });
   });
   after(async () => {

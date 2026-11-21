@@ -213,7 +213,7 @@ public struct EnvironmentInfo: Codable, Sendable {
     public var composeChanged: String?
     /// compose 写了 x-napbox.dev_accounts 时才有：开发账号清单文件的绝对路径，agent 登录开发环境用的账号从这里取
     public var devAccounts: String?
-    /// 登记了 devAccounts、但那个文件现在不存在（或是目录）时才有：怎么回事、怎么办
+    /// 没登记 x-napbox.dev_accounts，或者登记的文件现在不存在（或是目录）时才有：怎么回事、怎么办
     public var devAccountsError: String?
 
     public init(name: String, owner: String?, state: EnvironmentState, worktree: String, ports: [PortInfo], hostPorts: [HostPortInfo], egress: EgressMode,
