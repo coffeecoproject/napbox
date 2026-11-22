@@ -11,7 +11,7 @@ napbox 按项目的 compose 文件给每个 worktree 起一套隔离的服务。
 
 1. 调用 `up` 工具。它等服务都就绪后返回端口和变量，比如 `NAPBOX_API_3100` 是 `127.0.0.1:41217`。
 2. 代码和测试连返回的地址，不要写死 compose 里的端口，也不要写死 napbox 给的端口。换了会话或忘了端口，用 `env` 工具查。
-3. 在服务里执行命令（迁移、psql）用 `exec` 工具；看日志用 `logs` 工具。
+3. 在服务里执行命令（迁移、psql）用 `exec` 工具；看日志用 `logs` 工具。数据库的客户端工具（psql、pg_dump、pg_restore、mysqldump 这类）也在服务里跑，不用本机装的：本机的版本常比镜像旧，pg_dump 不肯导比自己新的库。`exec` 工具只留最后 48KB 输出，导出、导入整个库用命令行，它原样转发标准输入输出：`napbox exec postgres -- pg_dump -U <用户> -Fc <库> > x.dump`、`napbox exec postgres -- pg_restore -U <用户> -d <库> < x.dump`。
 
 同一个环境的端口固定不变：休眠、唤醒、再次 `up`、napboxd 重启后都是同一个，别的程序也占不走。换 profile 再 `up` 也一样：没启用的 profile 里的服务也留着端口，启用后就是那个，所以分几步 `up`、每次带不同的 profile，端口也不会变（只是每换一次定义，整个环境重启一次）。只有 `down` 回收环境后才释放。告诉用户地址时不用说“可能会变”。但这只对这一个环境成立：另一个 worktree、临时环境、`down` 之后再起，都是别的端口，所以写进代码和提交的配置里仍然不行。
 
