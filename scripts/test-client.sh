@@ -5,7 +5,7 @@
 #   scripts/test-client.sh build  真的构建镜像，约 5 分钟，要能访问 Docker Hub，前提和 vm 一样
 #   scripts/test-client.sh watch  文件变化通知和 develop.watch，约 3 分钟，要能访问 Docker Hub 和 npm，前提和 vm 一样
 #   scripts/test-client.sh temp   临时环境（up --temp）和 napbox run，命令行、客户端、MCP 工具都走，约 3 分钟（有一条要等 1 分钟闲置），前提和 vm 一样
-# 每次都用临时的 NAPBOX_SUPPORT_DIR，不碰正在用的环境。改了 native/Sources/NapboxProtocol 或 src/ 后跑。
+# 每次都用临时的 NAPBOX_SUPPORT_DIR，不碰正在用的环境。改了 native/NapboxProtocol 或 src/ 后跑。
 # 打包、安装、setup 的全流程在 scripts/test-package.sh。
 set -uo pipefail
 source "$(dirname "$0")/lib.sh"

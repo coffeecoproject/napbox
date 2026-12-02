@@ -306,7 +306,7 @@ test("命令入口：别的命令交给原生命令行，退出码和输出都�
 
 test("生成的插件文件是最新的，版本和 Swift、package.json 一致", async () => {
   const { version } = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
-  const swift = await readFile(path.join(root, "native/Sources/NapboxProtocol/Protocol.swift"), "utf8");
+  const swift = await readFile(path.join(root, "native/NapboxProtocol/Sources/NapboxProtocol/Protocol.swift"), "utf8");
   assert.equal(/static let current = "([^"]+)"/.exec(swift)?.[1], version);
   for (const [name, expected] of Object.entries(await generatedFiles(version))) {
     assert.equal(await readFile(path.join(root, name), "utf8"), expected, `${name} 过期了：运行 node scripts/plugins.ts`);
