@@ -15,6 +15,8 @@ enum Streams {
     static func handle(_ request: Request, daemon: Daemon, input: AsyncStream<Data>, output: Output) async {
         let final = await Requests.respond(to: request) {
             switch request.method {
+            case Method.up:
+                return try Wire.value(try await up(try Requests.params(UpParams.self, request), request.id, daemon, input, output))
             case Method.logs:
                 return try Wire.value(try await logs(try Requests.params(LogsParams.self, request), request.id, daemon, input, output))
             case Method.exec:
@@ -35,6 +37,28 @@ enum Streams {
         var data = try Wire.encoder.encode(response)
         data.append(0x0A)
         try await output.write(ByteBuffer(bytes: data))
+    }
+
+    // MARK: - up
+
+    /// 起环境：临时环境排队等内存时把说明发给调用方（stderr），调用方断开时不再排；放行以后照常起完
+    private static func up(_ params: UpParams, _ id: Int, _ daemon: Daemon, _ input: AsyncStream<Data>,
+                           _ output: Output) async throws(NapboxError) -> UpResult {
+        let task = Task { () async -> Result<UpResult, NapboxError> in
+            do throws(NapboxError) {
+                return .success(try await daemon.up(params) { line in
+                    try? await send(Response(id: id, output: StreamOutput(stream: .stderr, data: Data((line + "\n").utf8))), to: output)
+                })
+            } catch {
+                return .failure(error)
+            }
+        }
+        let watcher = Task {
+            for await _ in input {}
+            task.cancel()
+        }
+        defer { watcher.cancel() }
+        return try await task.value.get()
     }
 
     // MARK: - logs

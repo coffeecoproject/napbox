@@ -9,15 +9,55 @@ extension Daemon {
     // MARK: - up
 
     /// 创建或重新启动当前 worktree 的环境，服务都就绪后返回端口和环境变量。
-    /// 给了 temp 时是这个 worktree 的临时环境。
-    func up(_ params: UpParams) async throws(NapboxError) -> EnvironmentInfo {
-        if let temp = params.temp { try TemporaryEnvironment.validate(name: temp) }
+    /// 给了 temps 时是这个 worktree 的一组临时环境：先排队等内存（admitTemporaries），放行后一起起。
+    /// 开发环境不排队，起了以后已占超过内存预算时结果里提醒。
+    /// - report：排队等内存时给调用方的说明
+    func up(_ params: UpParams, report: @escaping @Sendable (String) async -> Void) async throws(NapboxError) -> UpResult {
+        for temp in params.temps { try TemporaryEnvironment.validate(name: temp) }
+        if Set(params.temps).count != params.temps.count {
+            throw NapboxError(.badRequest, "--temp 的名字重复了：\(params.temps.joined(separator: "、"))")
+        }
         let cwd = URL(fileURLWithPath: params.cwd)
         let location = try await Blocking.run { () throws(NapboxError) in try WorktreeLocation.locate(from: cwd) }
         try requireNotCallerDirectory(location.worktree.path)
         let compose = try readCompose(explicit: params.files, environment: params.environment, cwd: cwd, worktree: location.worktree,
                                       profiles: params.profiles)
-        return try await startInWorktree(location, temporary: params.temp, compose: compose, egress: nil, rebuild: params.build)
+        if params.temps.isEmpty {
+            let info = try await startInWorktree(location, temporary: nil, compose: compose, egress: nil, rebuild: params.build)
+            return UpResult(environments: [info], memoryNotice: await memoryNotice())
+        }
+        return try await startTemporaries(location, params.temps, compose: compose, rebuild: params.build, report: report)
+    }
+
+    /// 一组临时环境：排队等内存，放行后同时起。放行以后不随调用方断开取消，和开发环境的 up 一样起完
+    /// （起好了没人用的闲置后自己销毁）。有一个起不来，起好的也销毁，报那一个的错：并行跑测试的几套缺一套也跑不了
+    private func startTemporaries(_ location: WorktreeLocation, _ temps: [String], compose: ReadCompose, rebuild: Bool,
+                                  report: @escaping @Sendable (String) async -> Void) async throws(NapboxError) -> UpResult {
+        let bytes = compose.project.vmMemoryBytes
+        let names = temps.map { store.state.environmentName(for: location, temporary: $0) }
+        let waited = try await admitTemporaries(names.map { (name: $0, bytes: bytes) }, report: report)
+        defer { memory.finish(names) }
+        let starts = temps.map { temp in
+            Task { () async -> Result<EnvironmentInfo, NapboxError> in
+                do throws(NapboxError) {
+                    return .success(try await self.startInWorktree(location, temporary: temp, compose: compose, egress: nil, rebuild: rebuild))
+                } catch {
+                    return .failure(error)
+                }
+            }
+        }
+        var results: [Result<EnvironmentInfo, NapboxError>] = []
+        for start in starts { results.append(await start.value) }
+        let started = results.compactMap { try? $0.get() }
+        if started.count < results.count {
+            for info in started {
+                try? await serialized(info.name) { () throws(NapboxError) in
+                    await self.destroyTemporary(info.name, reason: "同一组的临时环境没起来")
+                }
+            }
+            for case .failure(let error) in results { throw error }
+        }
+        return UpResult(environments: started, memoryNotice: waited >= 1 ? "排队等内存 \(Int(waited)) 秒" : nil)
     }
 
     /// up 和 run 共用：起这个 worktree 的环境（temporary 不是 nil 时是它的临时环境）。
@@ -331,6 +371,10 @@ extension Daemon {
         let runId = Self.newRunId()
         var record = record, skipping = skipping
         var seededFrom: SeedSource?
+        // 内存记账：从现在起这台虚拟机算在已占里，进了 running 以后由 running 算
+        memory.record(name, bytes: project.vmMemoryBytes)
+        launching.insert(name)
+        defer { launching.remove(name) }
         let env: RunningEnvironment
         do {
             if case .replaceVolumes(let volumes, let seed) = store.state.environment(name)?.pending {
@@ -374,6 +418,10 @@ extension Daemon {
         }
         await saveCompleted(name, env)
         await finishWatching(followUp, name, env)
+        // 不排队的（开发环境、唤醒、重启）超了预算只提醒；排队放行的这时一定放得下
+        if !memory.isReserved(name), let notice = await memoryNotice() {
+            print("环境 \(name) \(Self.description(purpose))后，\(notice)")
+        }
     }
 
     /// 这次起环境失败了（可能还没走到 launch）：留运行记录、记下原因（冷却、status 用）、发事件。

@@ -75,7 +75,7 @@ function describeSwift(type: string, scope: string): string {
   if (map) return `[String:${describeSwift(map[1] as string, scope)}]`;
   const list = type.match(/^\[(.+)\]$/);
   if (list) return `[${describeSwift(list[1] as string, scope)}]`;
-  if (type === "Int" || type === "Int32") return "Int";
+  if (type === "Int" || type === "Int32" || type === "UInt64") return "Int";
   if (["String", "Bool", "Date", "Data"].includes(type)) return type;
   const found = swift.get(`${scope}.${type}`) ?? swift.get(type);
   const name = swift.has(`${scope}.${type}`) ? `${scope}.${type}` : type;
@@ -143,6 +143,9 @@ const counterparts: Record<string, z.ZodType> = {
   Response: protocol.Response,
   NapboxError: protocol.NapboxErrorBody,
   StatusResult: protocol.StatusResult,
+  MemoryStatus: protocol.MemoryStatus,
+  MemoryHolder: protocol.MemoryHolder,
+  MemoryQueueEntry: protocol.MemoryQueueEntry,
   EnvironmentState: protocol.EnvironmentState,
   EgressMode: protocol.EgressMode,
   EnvironmentInfo: protocol.EnvironmentInfo,
@@ -150,6 +153,7 @@ const counterparts: Record<string, z.ZodType> = {
   SeedSource: protocol.SeedSource,
   HostPortInfo: protocol.HostPortInfo,
   UpParams: protocol.UpParams,
+  UpResult: protocol.UpResult,
   RunParams: protocol.RunParams,
   EnvironmentParams: protocol.EnvironmentParams,
   DownParams: protocol.DownParams,

@@ -37,6 +37,7 @@ import {
   type SubscribeParams,
   type RunParams,
   type UpParams,
+  UpResult,
 } from "./protocol.ts";
 
 /** down 的选项：discardData 见 DownParams */
@@ -84,7 +85,17 @@ export const CONFINE_SINCE = "0.1.7";
 
 /** up 的 environment 必须给：compose 变量替换用哪些变量由调用方决定（命令行给的是它自己的环境变量） */
 export type UpOptions = Pick<UpParams, "cwd" | "environment"> &
-  Partial<Pick<UpParams, "files" | "profiles" | "build" | "temp">>;
+  Partial<Pick<UpParams, "files" | "profiles" | "build">> & {
+    /** 起这个名字的临时环境，不写是开发环境 */
+    temp?: string;
+    /** 临时环境排队等内存时的说明（stderr） */
+    onOutput?: OnOutput;
+    /** 取消时排着的队不再排；已经放行的照常起完 */
+    signal?: AbortSignal;
+  };
+
+/** 一组临时环境：一起排队等内存、一起起，有一个起不来整组销毁 */
+export type UpTemporariesOptions = Omit<UpOptions, "temp"> & { temps: string[] };
 
 export type SaveOptions = Pick<SaveParams, "cwd" | "environment" | "output"> &
   Partial<Pick<SaveParams, "files" | "profiles" | "services">>;
@@ -179,10 +190,19 @@ export class NapboxClient {
     return this.exchange({ method: methods.status, result: StatusResult });
   }
 
-  up(options: UpOptions): Promise<EnvironmentInfo> {
-    const { cwd, environment, files = [], profiles = [], build = false, temp } = options;
-    const params: UpParams = { cwd, files, profiles, environment, build, temp };
-    return this.exchange({ method: methods.up, params, result: EnvironmentInfo });
+  /** 起开发环境，或者一个临时环境（temp）。memoryNotice 是内存的说明：超了预算、排队等了多久 */
+  async up(options: UpOptions): Promise<EnvironmentInfo & { memoryNotice?: string }> {
+    const { temp, ...rest } = options;
+    const result = await this.upTemporaries({ ...rest, temps: temp === undefined ? [] : [temp] });
+    const notice = result.memoryNotice === undefined ? {} : { memoryNotice: result.memoryNotice };
+    return { ...(result.environments[0] as EnvironmentInfo), ...notice };
+  }
+
+  /** 一组临时环境（temps 为空时是开发环境）。environments 和 temps 的顺序一样 */
+  upTemporaries(options: UpTemporariesOptions): Promise<UpResult> {
+    const { cwd, environment, files = [], profiles = [], build = false, temps, onOutput, signal } = options;
+    const params: UpParams = { cwd, files, profiles, environment, build, temps };
+    return this.exchange({ method: methods.up, params, result: UpResult, onOutput, signal });
   }
 
   /** 结果里的 exitCode 是前台那个服务的退出码；它失败不算出错，不抛。环境起不来才抛 */

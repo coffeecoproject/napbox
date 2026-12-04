@@ -113,6 +113,8 @@ public enum ErrorCode: String, Sendable {
     case nameTaken = "name_taken"
     /// 环境不归这个持有方：按名字操作时持有方对不上，或者在调用方持有的环境的目录里用命令行
     case ownerMismatch = "owner_mismatch"
+    /// 临时环境一组要的内存单独就超过 napbox 的内存预算，或者排队等内存超过了时限
+    case memoryBudget = "memory_budget"
 }
 
 public enum Method {
@@ -130,8 +132,9 @@ public enum Method {
     /// 起一个临时环境，在前台跑其中一个服务，跑完销毁
     public static let run = "run"
     /// 这些方法一个连接只发一个请求：先回若干条 output（subscribe 是 event），最后一条是 result 或 error。
-    /// exec、run 期间命令行还会在同一个连接上发 StdinMessage
-    public static let streaming: Set<String> = [logs, exec, run, subscribe]
+    /// exec、run 期间命令行还会在同一个连接上发 StdinMessage。up 的 output 是排队等内存时的说明（stderr）；
+    /// 调用方断开时排着的队不再排
+    public static let streaming: Set<String> = [up, logs, exec, run, subscribe]
     public static let reset = "reset"
     /// 调用方创建环境：同名、同持有方、同目录再调用就和 up 一样
     public static let create = "create"
@@ -150,12 +153,57 @@ public struct StatusResult: Codable, Sendable {
     public var pid: Int32
     public var startedAt: Date
     public var environments: [EnvironmentInfo]
+    public var memory: MemoryStatus
 
-    public init(version: String, pid: Int32, startedAt: Date, environments: [EnvironmentInfo]) {
+    public init(version: String, pid: Int32, startedAt: Date, environments: [EnvironmentInfo], memory: MemoryStatus) {
         self.version = version
         self.pid = pid
         self.startedAt = startedAt
         self.environments = environments
+        self.memory = memory
+    }
+}
+
+/// 跨环境的内存预算：按虚拟机的内存上限记账，不是实际占用。临时环境（up --temp、run）放得下才起，放不下就排队
+public struct MemoryStatus: Codable, Sendable {
+    /// 预算：本机内存的 70%
+    public var budgetBytes: UInt64
+    /// 已占：开着虚拟机、正在起、放行了还没起的环境的内存上限之和，加上在跑的构建虚拟机
+    public var usedBytes: UInt64
+    /// 占着预算的，从大到小。构建虚拟机叫 napbox-builder
+    public var holders: [MemoryHolder]
+    /// 排队等内存的临时环境，一组一条，先来先放
+    public var queue: [MemoryQueueEntry]
+
+    public init(budgetBytes: UInt64, usedBytes: UInt64, holders: [MemoryHolder], queue: [MemoryQueueEntry]) {
+        self.budgetBytes = budgetBytes
+        self.usedBytes = usedBytes
+        self.holders = holders
+        self.queue = queue
+    }
+}
+
+public struct MemoryHolder: Codable, Sendable {
+    public var name: String
+    public var bytes: UInt64
+
+    public init(name: String, bytes: UInt64) {
+        self.name = name
+        self.bytes = bytes
+    }
+}
+
+public struct MemoryQueueEntry: Codable, Sendable {
+    /// 这一组的环境名
+    public var environments: [String]
+    /// 这一组还要多占的（已经在跑的不算）
+    public var bytes: UInt64
+    public var since: Date
+
+    public init(environments: [String], bytes: UInt64, since: Date) {
+        self.environments = environments
+        self.bytes = bytes
+        self.since = since
     }
 }
 
@@ -301,16 +349,29 @@ public struct UpParams: Codable, Sendable {
     public var environment: [String: String]
     /// 写了 build 的服务都重新构建，不管镜像有没有（--build）
     public var build: Bool
-    /// 起的是这个 worktree 里叫这个名字的临时环境（--temp），nil 是开发环境
-    public var temp: String?
+    /// 起的是这个 worktree 里叫这些名字的临时环境（--temp 可以写多次），空的是开发环境。
+    /// 一组一起排队等内存、一起起；有一个起不来，整组销毁
+    public var temps: [String]
 
-    public init(cwd: String, files: [String], profiles: [String], environment: [String: String], build: Bool, temp: String? = nil) {
+    public init(cwd: String, files: [String], profiles: [String], environment: [String: String], build: Bool, temps: [String] = []) {
         self.cwd = cwd
         self.files = files
         self.profiles = profiles
         self.environment = environment
         self.build = build
-        self.temp = temp
+        self.temps = temps
+    }
+}
+
+public struct UpResult: Codable, Sendable {
+    /// 起好的环境，和 temps 的顺序一样；开发环境只有一个
+    public var environments: [EnvironmentInfo]
+    /// 内存的说明：开发环境起了以后已占超过预算（不排队，只提醒），或者临时环境排队等了多久
+    public var memoryNotice: String?
+
+    public init(environments: [EnvironmentInfo], memoryNotice: String? = nil) {
+        self.environments = environments
+        self.memoryNotice = memoryNotice
     }
 }
 

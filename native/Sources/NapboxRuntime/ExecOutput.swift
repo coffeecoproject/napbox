@@ -47,6 +47,11 @@ public final class ExecOutput: @unchecked Sendable {
         continuation.yield(chunk)
     }
 
+    /// napbox 自己给调用方的说明（比如排队等内存），走标准错误。服务还没起来时用，不会碰上积压
+    public func notice(_ text: String) {
+        write(StreamOutput(stream: .stderr, data: Data((text + "\n").utf8)))
+    }
+
     /// 这一块发完了（或者发不出去了），腾出空位
     public func sent(_ chunk: StreamOutput) {
         condition.lock()

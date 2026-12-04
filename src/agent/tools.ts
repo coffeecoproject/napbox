@@ -125,21 +125,21 @@ export const tools: readonly Tool[] = [
         .optional()
         .describe("写了 build 的服务都重新构建。不传时只在镜像还没有时构建；改了 Dockerfile 或打进镜像的文件后要传 true。"),
       temp: z
-        .string()
+        .union([z.string(), z.array(z.string()).min(1)])
         .optional()
         .describe(
-          "起一个叫这个名字的临时环境，不动开发环境：有自己的端口和数据，可以同时起好几个。名字小写字母或数字开头，只用小写字母、数字和 . _ -，不超过 40 个字符。用完调 down 传同一个名字，数据直接删掉；它不休眠，闲置了自己销毁。",
+          "起一个叫这个名字的临时环境，不动开发环境：有自己的端口和数据。名字小写字母或数字开头，只用小写字母、数字和 . _ -，不超过 40 个字符。用完调 down 传同一个名字，数据直接删掉；它不休眠，闲置了自己销毁。并行跑测试要几套时传名字的数组，一次起一组：本机内存不够时一组一起排队、一起起（分开起的几套可能各拿到一部分、互相等），有一个起不来整组销毁，结果是 { environments }，顺序和数组一样。",
         ),
     }),
     annotations: WRITE,
     async run(args, context) {
-      return context.client.up({
-        ...(await target(args, context)),
-        files: args.files,
-        profiles: args.profiles,
-        environment: processEnvironment(),
-        build: args.build,
-      });
+      const { cwd } = await target({ directory: args.directory }, context);
+      const options = { cwd, files: args.files, profiles: args.profiles, environment: processEnvironment(), build: args.build };
+      // 和命令行一样：一个环境直接是它的信息，一组是 { environments }。memoryNotice 是内存的说明（超了预算、排队等了多久）
+      if (!Array.isArray(args.temp) || args.temp.length === 1) {
+        return context.client.up({ ...options, temp: [args.temp].flat()[0] });
+      }
+      return context.client.upTemporaries({ ...options, temps: args.temp });
     },
   }),
   define({

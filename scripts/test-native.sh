@@ -278,6 +278,25 @@ kill -TERM "$s4"; wait_exit "$s4"
 wait_exit "$sub1"; check "napboxd 退出后订阅连接断开" test "$(kill -0 "$sub1" 2>/dev/null && echo alive)" = ""
 rm -rf "$state" "$recycled"
 
+echo "内存预算（不起虚拟机）"
+# 预算调成 1000MB；一套两个没写上限的服务 = 2×1G + 512MB，单独一套就超了
+budgeted="$work/budgeted"; mkdir -p "$budgeted"; git init -q "$budgeted"
+printf 'services:\n  db:\n    image: postgres:16\n  app:\n    image: alpine:3.20\n' >"$budgeted/compose.yaml"
+NAPBOX_MEMORY_BUDGET_MB=1000 start_daemon "$work/m1.log"; m1=$started
+wait_socket
+check "日志写出预算" grep -q "内存预算 1.0G" "$work/m1.log"
+memory="$("$napbox" status | jq -c '.memory')"
+check "status 里有预算、已占、排队" test "$memory" = "{\"budgetBytes\":$((1000 * 1024 * 1024)),\"holders\":[],\"queue\":[],\"usedBytes\":0}"
+check "status --text 写出预算" grep -q "预算 1.0G" <<<"$("$napbox" status --text)"
+out="$(cd "$budgeted" && "$napbox" up --temp a --temp b 2>/dev/null)"
+check "一组超过整个预算：马上报 memory_budget" is_json_error "$out" memory_budget
+check "报错说明要多少、怎么减" grep -q "要 5.0G.*mem_limit" <<<"$(jq -r .error.message <<<"$out")"
+check "一套也超：同样报错" is_json_error "$(cd "$budgeted" && "$napbox" up --temp a 2>/dev/null)" memory_budget
+check "--temp 名字重复：bad_request" is_json_error "$(cd "$budgeted" && "$napbox" up --temp a --temp a 2>/dev/null)" bad_request
+check "报错后没留下排队" test "$("$napbox" status | jq -c '.memory.queue')" = "[]"
+kill -TERM "$m1"; wait_exit "$m1"
+rm -rf "$state"
+
 echo "回应和命令行版本对不上"
 mkdir -p "$NAPBOX_SUPPORT_DIR"
 python3 -I -c '

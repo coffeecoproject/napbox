@@ -721,3 +721,54 @@ describe("MCP 工具：临时环境和 run", { concurrency: false }, () => {
     await assertOnlyDevLeft();
   });
 });
+
+describe("内存预算：临时环境一组一组排队", { concurrency: false }, () => {
+  // 一套 = 一个没写上限的服务 1G + 虚拟机基础 512MB = 1.5G；预算 3500MB：两套一组单独放得下，加上已经在跑的一套就放不下
+  const cwd = repo("budget", `services:\n  db:\n    image: alpine:3.20\n    command: ["sleep", "100000"]\n    stop_grace_period: 1s\n`);
+  let daemon: Daemon;
+  let client: NapboxClient;
+  const queued = async () => (await client.status()).memory.queue.map((q) => q.environments.join(","));
+
+  before(async () => {
+    daemon = await startDaemon(support, log, { NAPBOX_MEMORY_BUDGET_MB: "3500" });
+    client = daemon.client;
+  });
+  after(async () => {
+    for (const temp of ["q1", "q2", "q3", "q4"]) await client.down({ cwd, temp }, { discardData: true }).catch(() => {});
+    await daemon.stop("SIGTERM");
+  });
+
+  test("放不下的一组整组等，后来的小的不插队；调用方断开就不再排；占着的停了整组放行", async () => {
+    await client.up({ cwd, environment: {}, temp: "q1" });
+    const memory = (await client.status()).memory;
+    assert.equal(memory.usedBytes, 1.5 * 1024 ** 3);
+    assert.deepEqual(memory.holders.map((h) => h.name), ["budget/main/q1"]);
+
+    const group = startCli(cwd, ["up", "--temp", "q2", "--temp", "q3"]);
+    await waitUntil("q2、q3 一组排上队", async () => (await queued()).join(" ") === "budget/main/q2,budget/main/q3", 10_000);
+    // q4 一套 1.5G 单独放得下，但排在那组后面，先来先放
+    const single = startCli(cwd, ["up", "--temp", "q4"]);
+    await waitUntil("q4 排在后面", async () => (await queued()).length === 2, 10_000);
+    single.child.kill("SIGTERM");
+    assert.notEqual((await single.done).code, 0);
+    await waitUntil("q4 的命令行断开后不再排", async () => (await queued()).length === 1, 10_000);
+    const registered = (await client.status()).environments.map((e) => e.name).filter((name) => name.startsWith("budget/"));
+    assert.deepEqual(registered, ["budget/main/q1"], "q4 没有起");
+
+    await client.down({ cwd, temp: "q1" }, { discardData: true });
+    const done = await group.done;
+    assert.equal(done.code, 0, done.stdout.toString() + done.stderr.toString());
+    assert.match(done.stderr.toString(), /排队等内存：要 3\.0G，已占 1\.5G \/ 预算 3\.4G/);
+    assert.match(done.stderr.toString(), /排队等内存 \d+ 秒/);
+    const result = JSON.parse(done.stdout.toString()) as { environments: EnvironmentInfo[] };
+    assert.deepEqual(
+      result.environments.map((e) => [e.name, e.state]),
+      [
+        ["budget/main/q2", "running"],
+        ["budget/main/q3", "running"],
+      ],
+    );
+    const settled = (await client.status()).memory;
+    assert.deepEqual([settled.usedBytes, settled.queue.length], [3 * 1024 ** 3, 0]);
+  });
+});

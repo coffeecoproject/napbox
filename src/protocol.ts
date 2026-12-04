@@ -34,6 +34,7 @@ export const errorCodes = [
   "address_unavailable",
   "name_taken",
   "owner_mismatch",
+  "memory_budget",
 ] as const;
 export type ErrorCode = (typeof errorCodes)[number];
 
@@ -130,11 +131,28 @@ export const EnvironmentInfo = z.object({
   devAccountsError: z.string().optional(),
 });
 
+export const MemoryHolder = z.object({ name: z.string(), bytes: z.int() });
+
+export const MemoryQueueEntry = z.object({
+  environments: z.array(z.string()),
+  bytes: z.int(),
+  since: isoDate,
+});
+
+/** 跨环境的内存预算：按虚拟机的内存上限记账，不是实际占用。临时环境放得下才起，放不下就排队 */
+export const MemoryStatus = z.object({
+  budgetBytes: z.int(),
+  usedBytes: z.int(),
+  holders: z.array(MemoryHolder),
+  queue: z.array(MemoryQueueEntry),
+});
+
 export const StatusResult = z.object({
   version: z.string(),
   pid: z.int(),
   startedAt: isoDate,
   environments: z.array(EnvironmentInfo),
+  memory: MemoryStatus,
 });
 
 /** 操作哪个环境：worktree 持有的写 `{ cwd }`（它的临时环境再带上 `temp`），调用方持有的写 `{ name, owner }` */
@@ -149,7 +167,13 @@ export const UpParams = z.object({
   profiles: z.array(z.string()),
   environment: z.record(z.string(), z.string()),
   build: z.boolean(),
-  temp: z.string().optional(),
+  temps: z.array(z.string()),
+});
+
+/** environments 和 temps 的顺序一样，开发环境只有一个 */
+export const UpResult = z.object({
+  environments: z.array(EnvironmentInfo),
+  memoryNotice: z.string().optional(),
 });
 
 export const RunParams = z.object({
@@ -310,6 +334,10 @@ export type HostPortInfo = z.infer<typeof HostPortInfo>;
 export type ServiceExit = z.infer<typeof ServiceExit>;
 export type EnvironmentInfo = z.infer<typeof EnvironmentInfo>;
 export type StatusResult = z.infer<typeof StatusResult>;
+export type MemoryStatus = z.infer<typeof MemoryStatus>;
+export type MemoryHolder = z.infer<typeof MemoryHolder>;
+export type MemoryQueueEntry = z.infer<typeof MemoryQueueEntry>;
+export type UpResult = z.infer<typeof UpResult>;
 export type EnvironmentTarget = z.infer<typeof EnvironmentTarget>;
 export type UpParams = z.infer<typeof UpParams>;
 export type RunParams = z.infer<typeof RunParams>;

@@ -56,6 +56,12 @@ struct Status: ParsableCommand {
         let result = try Output.call(Method.status, as: StatusResult.self)
         guard text else { return try Output.json(result) }
         print("napboxd \(result.version)（pid \(result.pid)）运行中，启动于 \(result.startedAt.formatted(date: .numeric, time: .standard))")
+        let memory = result.memory
+        print("内存：虚拟机已占 \(Self.gigabytes(memory.usedBytes)) / 预算 \(Self.gigabytes(memory.budgetBytes))（按每个虚拟机的上限算）")
+        for h in memory.holders { print("  \(h.name)\t\(Self.gigabytes(h.bytes))") }
+        for (i, q) in memory.queue.enumerated() {
+            print("  排队 \(i + 1)：\(q.environments.joined(separator: "、"))，要 \(Self.gigabytes(q.bytes))，从 \(q.since.formatted(date: .omitted, time: .standard)) 开始等")
+        }
         if result.environments.isEmpty {
             print("没有环境")
         }
@@ -72,6 +78,10 @@ struct Status: ParsableCommand {
             if let error = env.devAccountsError { print("  \(error)") }
         }
     }
+
+    private static func gigabytes(_ bytes: UInt64) -> String {
+        String(format: "%.1fG", Double(bytes) / 1_073_741_824)
+    }
 }
 
 struct Up: ParsableCommand {
@@ -86,15 +96,23 @@ struct Up: ParsableCommand {
     @Flag(help: "写了 build 的服务都重新构建。不加时只在镜像还没有时构建；改了 Dockerfile 或打进镜像的文件后要加。")
     var build = false
 
-    @Option(name: .long, help: "起一个叫这个名字的临时环境，和开发环境互不影响（给测试用，可以同时起好几个）。用完 napbox down --temp <名字>，数据直接删掉；它不休眠，闲置了自己销毁。")
-    var temp: String?
+    @Option(name: .long, help: "起一个叫这个名字的临时环境，和开发环境互不影响（给测试用）。用完 napbox down --temp <名字>，数据直接删掉；它不休眠，闲置了自己销毁。写多次是一组（并行跑测试的几套用一次 up 起）：内存不够时一起排队、一起起，有一个起不来整组销毁，输出 {\"environments\": [...]}，顺序和 --temp 一样。")
+    var temp: [String] = []
 
     func run() throws {
         let params = UpParams(
             cwd: FileManager.default.currentDirectoryPath, files: file, profiles: profile,
-            environment: ProcessInfo.processInfo.environment, build: build, temp: temp
+            environment: ProcessInfo.processInfo.environment, build: build, temps: temp
         )
-        try Output.json(try Output.call(Method.up, params: try Wire.value(params), as: EnvironmentInfo.self))
+        // 排队等内存的说明写到标准错误，标准输出只有结果
+        let result = try Output.stream(Method.up, params: try Wire.value(params), as: UpResult.self)
+        if let notice = result.memoryNotice { FileHandle.standardError.write(Data((notice + "\n").utf8)) }
+        struct Group: Encodable { var environments: [EnvironmentInfo] }
+        if temp.count > 1 {
+            try Output.json(Group(environments: result.environments))
+        } else if let env = result.environments.first {
+            try Output.json(env)
+        }
     }
 }
 
@@ -310,7 +328,16 @@ extension EnvironmentTarget {
 enum Output {
     /// 发请求，返回 result；napboxd 回了 error 时原样抛出。
     static func call<T: Decodable>(_ method: String, params: JSONValue? = nil, as type: T.Type) throws -> T {
-        let response = try SocketClient.call(Request(id: 1, method: method, params: params))
+        try result(SocketClient.call(Request(id: 1, method: method, params: params)), of: method, as: type)
+    }
+
+    /// 流式方法（up）：中间的 output 原样写出去（raw），返回最后的 result
+    static func stream<T: Decodable>(_ method: String, params: JSONValue? = nil, as type: T.Type) throws -> T {
+        let response = try SocketClient.stream(Request(id: 1, method: method, params: params), forwardStdin: false, onOutput: raw)
+        return try result(response, of: method, as: type)
+    }
+
+    private static func result<T: Decodable>(_ response: Response, of method: String, as type: T.Type) throws -> T {
         if let error = response.error { throw error }
         guard let result = response.result else {
             throw NapboxError(.protocolError, "napboxd 的回应既没有 result 也没有 error")
