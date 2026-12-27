@@ -6,6 +6,7 @@ import NapboxProtocol
 import NapboxRuntime
 
 /// 一个在跑的环境的监听。变化攒到安静下来才交出去（和 compose 一样 0.5 秒），一直有变化时最多攒 2 秒。
+/// FSEvents 说丢了事件时，这一批改成整个重新对一遍（和起环境时补同步一样比清单），一阵丢好几次的只对一遍。
 actor WatchSession {
     static let quietNanoseconds: UInt64 = 500_000_000
     static let longestNanoseconds: UInt64 = 2_000_000_000
@@ -13,14 +14,16 @@ actor WatchSession {
     let environment: RunningEnvironment
     private let name: String
     private let matcher: WatchMatcher
-    private let onBatch: @Sendable (Set<String>) -> Void
+    /// 第二个参数：要不要整个重新对一遍
+    private let onBatch: @Sendable (Set<String>, Bool) -> Void
     private var stream: SourceEventStream?
     private var pending: Set<String> = []
+    private var resync = false
     private var quiet: Task<Void, Never>?
     private var longest: Task<Void, Never>?
     private var stopped = false
 
-    init(name: String, environment: RunningEnvironment, matcher: WatchMatcher, onBatch: @escaping @Sendable (Set<String>) -> Void) {
+    init(name: String, environment: RunningEnvironment, matcher: WatchMatcher, onBatch: @escaping @Sendable (Set<String>, Bool) -> Void) {
         self.name = name
         self.environment = environment
         self.matcher = matcher
@@ -28,15 +31,16 @@ actor WatchSession {
     }
 
     func start() throws(NapboxError) {
-        let roots = matcher.eventRoots { SourceFileStat.of($0)?.isDirectory ?? false }
         stream = try SourceEventStream(
-            directories: roots,
+            paths: matcher.eventPaths,
             onChange: { [weak self] paths in
                 guard let self else { return }
                 Task { await self.add(paths) }
             },
-            onDropped: { [name] paths in
-                print("环境 \(name)：系统说丢了一部分文件变化事件（\(paths.joined(separator: "、"))），develop.watch 可能少处理了这些目录下刚才的改动")
+            onDropped: { [weak self, name] paths in
+                print("环境 \(name)：系统说丢了一部分文件变化事件（\(paths.joined(separator: "、"))），develop.watch 重新对一遍文件")
+                guard let self else { return }
+                Task { await self.dropped() }
             }
         )
     }
@@ -53,6 +57,16 @@ actor WatchSession {
         let wanted = paths.filter { matcher.watches($0) }
         guard !stopped, !wanted.isEmpty else { return }
         pending.formUnion(wanted)
+        schedule()
+    }
+
+    private func dropped() {
+        guard !stopped else { return }
+        resync = true
+        schedule()
+    }
+
+    private func schedule() {
         quiet?.cancel()
         quiet = Task { [weak self] in
             try? await Task.sleep(nanoseconds: Self.quietNanoseconds)
@@ -71,9 +85,10 @@ actor WatchSession {
         longest?.cancel()
         quiet = nil
         longest = nil
-        guard !stopped, !pending.isEmpty else { return }
-        onBatch(pending)
+        guard !stopped, !pending.isEmpty || resync else { return }
+        onBatch(pending, resync)
         pending = []
+        resync = false
     }
 }
 
@@ -109,8 +124,8 @@ extension Daemon {
         let matcher = WatchMatcher(project: project, canonical: realDirectory) { path in
             try? access.readText(path, written: path, "develop.watch")
         }
-        let session = WatchSession(name: name, environment: env, matcher: matcher) { [weak self] paths in
-            Task { await self?.watchBatch(name, env, matcher, paths) }
+        let session = WatchSession(name: name, environment: env, matcher: matcher) { [weak self] paths, resync in
+            Task { await self?.watchBatch(name, env, matcher, paths, resync: resync) }
         }
         do throws(NapboxError) {
             try await session.start()
@@ -183,18 +198,30 @@ extension Daemon {
         return (plan, problems)
     }
 
-    /// 监听报的一批变化
-    func watchBatch(_ name: String, _ env: RunningEnvironment, _ matcher: WatchMatcher, _ paths: Set<String>) async {
+    /// 监听报的一批变化。resync：FSEvents 说丢了事件，不只看这批路径，整个和清单重新对一遍
+    func watchBatch(_ name: String, _ env: RunningEnvironment, _ matcher: WatchMatcher, _ paths: Set<String>, resync: Bool) async {
         try? await serialized(name) { () throws(NapboxError) in
-            await self.applyBatch(name, env, matcher, paths)
+            await self.applyBatch(name, env, matcher, paths, resync: resync)
         }
     }
 
-    private func applyBatch(_ name: String, _ env: RunningEnvironment, _ matcher: WatchMatcher, _ paths: Set<String>) async {
+    private func applyBatch(_ name: String, _ env: RunningEnvironment, _ matcher: WatchMatcher, _ paths: Set<String>, resync: Bool) async {
         guard running[name] === env, let record = store.state.environment(name) else { return }
         var followUp = WatchFollowUp()
         var errors: [String] = []
         for service in matcher.services where await env.isServiceRunning(service) {
+            if resync {
+                // 和起环境时的补同步是同一件事：比这个服务的清单和现在的文件，这批路径也包括在内
+                do throws(NapboxError) {
+                    if let (plan, problems) = try await catchUp(record, env, matcher, service: service) {
+                        followUp.add(plan, service: service)
+                        errors += problems
+                    }
+                } catch {
+                    errors.append(error.message)
+                }
+                continue
+            }
             do throws(NapboxError) {
                 let url = try runtime.watchManifest(record, service: service)
                 // 要走目录、读写清单，可能很久，不占着 napboxd

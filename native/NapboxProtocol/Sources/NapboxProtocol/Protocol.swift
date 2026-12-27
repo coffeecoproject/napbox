@@ -199,7 +199,8 @@ public struct EnvironmentInfo: Codable, Sendable {
     public var lastError: String?
     /// 运行中退出过的服务（最近 10 条，napboxd 重启后清空），以及按 restart 怎么处理的
     public var serviceExits: [ServiceExit]
-    /// develop.watch 最近一次同步或重建失败的原因（这时跑的可能还是旧代码），下次成功后清掉
+    /// 宿主机上的改动没送到服务的原因，下次成功后清掉：develop.watch 最近一次同步或重建失败（这时跑的可能还是旧代码）、
+    /// 该重建的那次因为 compose 改过没做，或者文件变化通知没送到容器（靠监听文件热更新的服务可能没重新加载）
     public var watchError: String?
     /// 声明了 x-napbox.seed 的开发环境，最近一次停下没拍成快照的说明（什么时候、为什么），下次拍成了就没有。
     /// 这时别的 worktree 复制到的是更早的快照，没有更早的会报 snapshot_not_found

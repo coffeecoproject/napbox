@@ -4,6 +4,7 @@ import ContainerizationArchive
 import ContainerizationError
 import ContainerizationOS
 import Foundation
+import Synchronization
 import NapboxCore
 import NapboxProtocol
 
@@ -73,6 +74,9 @@ public actor RunningEnvironment {
     /// 把宿主机挂载目录的变化转给虚拟机
     private var sourceStream: SourceEventStream?
     private var sourceForwarder: SourceEventForwarder?
+    /// 最近一批文件变化通知没送到时的原因，送到了就清掉。napboxd 放进 status 的 watchError
+    private let notifyProblem = NotifyProblem()
+    public nonisolated var sourceNotifyProblem: String? { notifyProblem.value }
     /// 挂进服务的单个文件，和每一处上次对过时宿主机上那个文件的样子（哪个文件、多大、什么时候改的、权限）。
     /// 宿主机上不一样了就让虚拟机跟上（catchUpBoundFiles）。
     /// 没记的是还不知道：服务启动时按名字挂，那一刻虚拟机记着的名字可能还指着刚被换掉的文件
@@ -692,14 +696,16 @@ public actor RunningEnvironment {
             environment: pod.id,
             mounts: sources.mounts,
             dial: { [pod] in try await pod.dialVsock(port: GuardContainer.notifyPort) },
-            refresh: { [weak self] in try await self?.refreshSourceMounts() }
+            refresh: { [weak self] in try await self?.refreshSourceMounts() },
+            report: { [notifyProblem] in notifyProblem.value = $0 }
         )
         sourceForwarder = forwarder
         sourceStream = try SourceEventStream(
-            directories: sources.directories,
+            paths: sources.watchPaths,
             onChange: { paths in Task { await forwarder.add(paths) } },
             onDropped: { [id = pod.id] paths in
-                print("环境 \(id)：系统说丢了一部分文件变化事件（\(paths.joined(separator: "、"))），这些目录下刚才的改动可能没通知到容器")
+                print("环境 \(id)：系统说丢了一部分文件变化事件（\(paths.joined(separator: "、"))），重扫这些路径，补发这段时间的改动")
+                Task { await forwarder.rescan(paths) }
             }
         )
     }
@@ -1033,4 +1039,14 @@ final class OutputWriter: Writer, Sendable {
     }
 
     func close() throws {}
+}
+
+/// 文件变化通知最近一次没送到的原因。转发的那一头写，napboxd 读 status 时同步来拿
+final class NotifyProblem: Sendable {
+    private let message = Mutex<String?>(nil)
+
+    var value: String? {
+        get { message.withLock { $0 } }
+        set { message.withLock { $0 = newValue } }
+    }
 }

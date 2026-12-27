@@ -106,4 +106,50 @@ import Testing
         let result = planner.notifications(for: ["/h/src/d/e/f", "/h/src/d", "/h/src/d/e"]) { _ in file() }
         #expect(result.map(\.path) == ["/napbox-src/0/d", "/napbox-src/0/d/e", "/napbox-src/0/d/e/f"])
     }
+
+    /// 单个文件只听它自己，不听它所在的目录；已经在另一条路径下面的不单独听
+    @Test func watchPathsAreTheMountsThemselves() {
+        #expect(HostWatchPaths.of(["/h/app/tsconfig.json", "/h/app/src", "/h/app/src/vite.config.ts", "/h/app/src", "/h/app/srcx"])
+            == ["/h/app/src", "/h/app/srcx", "/h/app/tsconfig.json"])
+    }
+
+    /// 丢事件报在哪条路径上，就扫那里落进挂载的部分：包着挂载的扫整个挂载，挂载里面的只扫那一块，不相干的不扫
+    @Test func rescanCoversOnlyTheMountsUnderTheDroppedPath() {
+        let planner = SourceChangePlanner(mounts: mounts + [
+            SourceMount(hostRoot: "/h/tsconfig.json", guardRoot: "/napbox-src/1/tsconfig.json", isFile: true),
+        ])
+        #expect(planner.rescanTargets(dropped: ["/h"]) == ["/h/src", "/h/tsconfig.json"])
+        #expect(planner.rescanTargets(dropped: ["/h/src/a"]) == ["/h/src/a"])
+        #expect(planner.rescanTargets(dropped: ["/h/tsconfig.json"]) == ["/h/tsconfig.json"])
+        #expect(planner.rescanTargets(dropped: ["/h/other", "/h/srcx"]).isEmpty)
+        #expect(planner.rescanTargets(dropped: ["/"]) == planner.allRescanTargets)
+        #expect(planner.allRescanTargets == ["/h/src", "/h/tsconfig.json"])
+    }
+
+    /// 重扫到挂载的根目录变了（里面有增删）：发根目录的信号；平时根目录自己的变化不转发
+    @Test func rescannedRootSignalsTheRoot() {
+        var planner = SourceChangePlanner(mounts: mounts)
+        let result = planner.notifications(rescanned: ["/h/src", "/h/src/a.ts"]) { _ in file() }
+        #expect(result == [SourceNotification(path: "/napbox-src/0", mode: nil), SourceNotification(path: "/napbox-src/0/a.ts", mode: 0o644)])
+    }
+
+    /// 重扫只找丢事件那段时间以后改过的：修改时间早的不发，搬进来的旧文件靠它所在的目录；.git 和信号目录不进去
+    @Test func rescanFindsWhatChangedSince() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nbx-rescan-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        for dir in ["old", "new", "moved-in", ".git", "\(SourceChangePlanner.signalPrefix)1"] {
+            try FileManager.default.createDirectory(atPath: "\(root)/\(dir)", withIntermediateDirectories: true)
+        }
+        for file in ["old/a", "new/b", "moved-in/c", ".git/HEAD", "\(SourceChangePlanner.signalPrefix)1/x"] {
+            try Data("x".utf8).write(to: URL(fileURLWithPath: "\(root)/\(file)"))
+        }
+        let since: Int64 = 2_000_000_000 * 1_000_000_000
+        let old = Date(timeIntervalSince1970: 1_000_000_000), new = Date(timeIntervalSince1970: 2_000_000_100)
+        for (path, date) in [("old/a", old), ("old", old), ("new/b", new), ("new", old), ("moved-in/c", old), ("moved-in", new),
+                             (".git/HEAD", new), ("\(SourceChangePlanner.signalPrefix)1/x", new), ("", old)] {
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: "\(root)/\(path)")
+        }
+        #expect(SourceRescan.modified([root], since: since).sorted() == ["\(root)/moved-in", "\(root)/new/b"])
+        #expect(SourceRescan.modified(["\(root)/new/b", "\(root)/old/a", "\(root)/gone"], since: since) == ["\(root)/new/b"])
+    }
 }

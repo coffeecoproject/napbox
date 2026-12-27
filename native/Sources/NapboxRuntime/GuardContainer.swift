@@ -36,6 +36,8 @@ enum GuardContainer {
         /// 它要挂的宿主机目录（解开符号链接后的路径，FSEvents 报的也是这种），第 i 个挂在 /napbox-src/i
         var directories: [String]
         var mounts: [SourceMount]
+        /// 宿主机上要听变化的路径：挂的是单个文件就只听这个文件，不跟着共享的目录听整个上层目录（HostWatchPaths）
+        var watchPaths: [String]
     }
 
     /// 要在服务的容器配好之后算：不存在的来源那时已经建成目录（ContainerPlan）
@@ -55,7 +57,7 @@ enum GuardContainer {
                 isFile: source.isFile
             )
         }
-        return Sources(directories: directories, mounts: mounts)
+        return Sources(directories: directories, mounts: mounts, watchPaths: HostWatchPaths.of(paths.map(\.path)))
     }
 
     /// 挂进服务的一个单独的文件，和它挂在哪些服务的哪个路径。宿主机把它换成另一个文件以后（先写临时文件再改名），

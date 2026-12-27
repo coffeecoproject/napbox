@@ -77,7 +77,7 @@ napbox 按项目的 compose 文件给每个 worktree 起一套隔离的服务。
 - **compose 文件不在默认位置**：给 `up` 传 `files`，或者在 worktree 根目录写 `.napbox.yaml`，内容是 `compose: server/compose.yaml`。
 - **改了 compose**（或它读的 `env_file`、`.napbox.yaml`，`.env` 里 compose 用到的变量；没用到的行改了不算）：再调一次 `up`，会按新定义重建。没调之前环境一直用上次 `up` 存下的定义，自动唤醒不会重读 compose；`status`、`env` 的结果里 `composeChanged` 写着哪些文件改过。这时 `reset` 报 `compose_changed`，`develop.watch` 该重建的那次不做（`watchError` 里有说明，下次 `up` 会补上构建）：都是先 `up`。
 - **改了 Dockerfile 或打进镜像的文件**：给 `up` 传 `build: true`，和 `docker compose up --build` 一样。不传时只在镜像还没有时构建。新起的临时环境 `up` 时会自己构建，不用另外先构建一遍：构建出的镜像只归这个环境，`down` 时一起删。源码挂载进容器的文件不用重新构建。
-- **compose 写了 `develop.watch`**：`up` 后就生效，不用 `docker compose watch`。改文件自动同步、重建、重启，休眠期间改的唤醒时补上。觉得没同步时看 `status` 的 `watchError`。
+- **compose 写了 `develop.watch`**：`up` 后就生效，不用 `docker compose watch`。改文件自动同步、重建、重启，休眠期间改的唤醒时补上。觉得没同步时看 `status` 的 `watchError`。没写 `develop.watch`、靠源码挂载加服务自己监听文件热更新（`tsx watch`、vite 这类）的，服务像是还在跑旧代码时也看它：宿主机的改动没通知到容器也写在里面。
 - **`image_build_failed`**：错误信息里有构建输出的最后几十行和完整日志的路径。修好 Dockerfile 后传 `build: true` 再调 `up`。失败不影响已经在跑的环境。
 - **服务启动前要先建库、建角色、跑迁移**：写成一次性服务（`restart: "no"`，做完就退出），后端用 `depends_on` 的 `condition: service_completed_successfully` 等它跑完。不要让后端连不上就退出、靠 `restart` 重试：napbox 里一个服务按 `restart` 重启，整个环境连数据库一起重启，会一直重来。数据库的 `healthcheck` 要走 TCP（比如 `pg_isready -h 127.0.0.1`），postgres 第一次初始化时只开本地 socket 的临时服务也会让 socket 检查通过。
 - **要清空数据**：`reset` 只清指定的数据卷，旧数据保留 7 天。
