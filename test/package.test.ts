@@ -367,7 +367,8 @@ test("napboxd 正常退出、登录项还在时，setup 把它拉起来", { time
 });
 
 test("正常退出（bootout）后不再拉起；down 回收环境", { timeout: 120_000 }, async () => {
-  const down = await client.tool("down", { directory: project });
+  const { name } = (await client.tool("env", { directory: project })).value;
+  const down = await client.tool("down", { directory: project, environment: name, main: true });
   assert.equal(down.isError, false, JSON.stringify(down.value));
   assert.equal((await client.tool("env", { directory: project })).value.error.code, "environment_not_found");
   assert.equal(spawnSync("launchctl", ["bootout", service]).status, 0);

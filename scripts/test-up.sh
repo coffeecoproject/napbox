@@ -913,7 +913,7 @@ check "连 web 的连接等到它就绪" test "$(web_says "$(part_port web)")" =
 wait "$synced_pid"
 check "连 synced 的连接等到文件同步好，读到休眠期间改的文件" test "$(cat "$work/synced-said")" = v2
 check "整个环境起完了" wait_state running
-check "销毁" sh -c 'cd "$0" && "$1" down >/dev/null' "$part_repo" "$napbox"
+check "销毁" sh -c 'cd "$0" && "$1" down --main >/dev/null' "$part_repo" "$napbox"
 
 echo "虚拟机意外没了"
 # 用命令行、真实 postgres 走一遍：杀掉虚拟机进程后状态对得上，napbox up 能恢复，已提交的数据都在。
@@ -962,6 +962,6 @@ check "status 里写了原因" sh -c '"$0" status | jq -r ".environments[0].last
 check "napbox up 能恢复" test "$(lost_up | jq -r '.state')" = running
 check "已提交的数据都在" test "$(sql "$lost_port" 'select count(*) from kept')" = 1000
 check "显式 up 和平时一样重跑一次性服务" test "$(sql "$lost_port" 'select count(*) from seeds')" = 2
-check "销毁" sh -c 'cd "$0" && "$1" down >/dev/null' "$lost_repo" "$napbox"
+check "销毁" sh -c 'cd "$0" && "$1" down --main >/dev/null' "$lost_repo" "$napbox"
 
 finish

@@ -676,7 +676,7 @@ describe("MCP 工具：临时环境和 run", { concurrency: false }, () => {
     assert.equal((await client.environment({ cwd, temp: "m1" })).egress, "none");
     assert.equal((await client.environment({ cwd })).egress, "open");
 
-    const down = await mcp.tool("down", { temp: "m1" });
+    const down = await mcp.tool("down", { temp: "m1", environment: m1.name });
     assert.equal(down.isError, false, JSON.stringify(down.value));
     assert.equal(down.value.name, m1.name);
     assert.equal(down.value.keptDataAt, undefined);
@@ -746,7 +746,7 @@ describe("内存预算：临时环境一组一组排队", { concurrency: false }
     client = daemon.client;
   });
   after(async () => {
-    for (const temp of ["q1", "q2", "q3", "q4"]) await client.down({ cwd, temp }, { discardData: true }).catch(() => {});
+    for (const temp of ["q1", "q2", "q3", "q4"]) await client.down({ cwd, temp }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -767,7 +767,7 @@ describe("内存预算：临时环境一组一组排队", { concurrency: false }
     const registered = (await client.status()).environments.map((e) => e.name).filter((name) => name.startsWith("budget/"));
     assert.deepEqual(registered, ["budget/main/q1"], "q4 没有起");
 
-    await client.down({ cwd, temp: "q1" }, { discardData: true });
+    await client.down({ cwd, temp: "q1" });
     const done = await group.done;
     assert.equal(done.code, 0, done.stdout.toString() + done.stderr.toString());
     assert.match(done.stderr.toString(), /排队等内存：要 3\.0G，已占 1\.5G \/ 预算 3\.4G/);
@@ -806,7 +806,7 @@ describe("内存回收：闲置的环境挤一下再放开", { concurrency: fals
     await daemon.client.up({ cwd, environment: {}, temp: "s1" });
   });
   after(async () => {
-    await daemon.client.down({ cwd, temp: "s1" }, { discardData: true }).catch(() => {});
+    await daemon.client.down({ cwd, temp: "s1" }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -819,13 +819,16 @@ describe("内存回收：闲置的环境挤一下再放开", { concurrency: fals
     assert.ok(Number(/^balloon_inflate (\d+)/m.exec(vmstat)?.[1]) > 0, vmstat);
   });
 
-  test("撑着的时候程序要的比留下的多：先放开气球，不结束进程，程序照常跑完", async () => {
+  test("撑着的时候程序要的比留下的多：先放开气球，不结束进程，程序照常跑完", async (t) => {
     const inflated = lines("气球胀到").length;
     await waitUntil("又闲置了，气球又胀起来", async () => lines("气球胀到").length > inflated, 60_000);
     const started = Date.now();
     // dd 的缓冲区 900MB，读 /dev/zero 时每一页都写到：比挤的时候留下的 512MB 多
     await guest("dd", "if=/dev/zero", "of=/dev/null", "bs=900M", "count=1");
     const took = Date.now() - started;
+    // 没提前放开时要知道这 900MB 是哪来的：气球自己让的，还是收了文件缓存
+    const memory = (await guest("cat", "/proc/meminfo")).match(/^(MemTotal|MemFree|Cached|Balloon):.*$/gm);
+    t.diagnostic(`dd 用了 ${took}ms，之后：${memory?.join("；")}`);
     assert.ok(took < 35_000, `dd 用了 ${took}ms：没有提前放开，撑满了 45 秒`);
     await waitUntil("这次挤的结果写进日志", async () => lines("挤了一次内存").length >= 2, 30_000);
     assert.match(lines("挤了一次内存")[1] ?? "", /提前放开/);
