@@ -12,6 +12,7 @@ export {
   type SubscribeOptions,
   type SaveOptions,
   type UpOptions,
+  type UpTemporariesOptions,
 } from "./client.ts";
 export {
   type DownResult,
@@ -28,6 +29,9 @@ export {
   type ExecResult,
   type HostPortInfo,
   type LogsResult,
+  type MemoryHolder,
+  type MemoryQueueEntry,
+  type MemoryStatus,
   type OutputStream,
   type PortInfo,
   type Readiness,
@@ -40,4 +44,5 @@ export {
   type ServiceRun,
   type SleepReason,
   type StatusResult,
+  type UpResult,
 } from "./protocol.ts";

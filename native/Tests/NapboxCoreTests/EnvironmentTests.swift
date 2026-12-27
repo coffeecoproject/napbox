@@ -259,7 +259,7 @@ import NapboxProtocol
     }
 
     @Test func guardArguments() {
-        #expect(EgressRules.guardArguments(.none, hostAddresses: []) == ["none"])
+        #expect(EgressRules.guardArguments(.none, hostAddresses: []) == ["none", "192.168.64.1", "10.88.0.1"])
         let open = EgressRules.guardArguments(.open, hostAddresses: ["198.18.0.1"])
         #expect(open == ["open", "192.168.64.1"] + EgressRules.blockedRanges + ["198.18.0.1"])
     }

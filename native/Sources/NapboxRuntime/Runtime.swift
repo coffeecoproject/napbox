@@ -31,8 +31,6 @@ public actor Runtime {
 
     /// vminit 的版本和 Containerization 一致
     static let vminitReference = "ghcr.io/apple/containerization/vminit:0.53.0"
-    /// 每个虚拟机除了各服务那一份内存（Service.memoryShareBytes）之外，多给的部分（虚拟机本身约 290MB，再加网络小容器）
-    static let vmOverheadBytes: UInt64 = 512 * 1024 * 1024
 
     /// 虚拟机的内核：框架默认的启动参数，再打开内存压力统计（PSI）。这个内核编进了它，但默认关着；网络小容器靠它看出哪个服务卡在内存上
     static func kernel(_ path: URL) -> Kernel {
@@ -192,6 +190,9 @@ public actor Runtime {
     /// napboxd 退出前调用
     public func stopBuilder() async { await builder.stop() }
 
+    /// 构建虚拟机现在占的内存（内存预算记账用）：在跑时是它的上限，没在跑是 0
+    public func builderMemoryBytes() async -> UInt64 { await builder.running ? ImageBuilder.memoryBytes : 0 }
+
     /// 环境回收时删掉它构建出来的镜像和构建日志。要再用时重新构建，有缓存，不用从头来。
     /// 按环境名找：临时环境第一次起就失败时还没有登记，构建出来的也要删。
     /// - keepLogs：构建失败时留着日志给人看（报错里写了它的位置），napboxd 下次启动时删（removeLeftoverBuilds）
@@ -334,8 +335,7 @@ public actor Runtime {
             LinuxPod.PodVolume(name: name, source: .diskImage(path: try layout.volume(name, disk: disk), readOnly: false), format: "ext4")
         }
         // 虚拟机的内存是各服务那一份加起来，用多少才向 macOS 要多少；核数和本机一样，空着的核不占资源
-        let resources = VMResources(cpus: ProcessInfo.processInfo.activeProcessorCount,
-                                    memoryInBytes: project.services.reduce(Self.vmOverheadBytes) { $0 + $1.memoryShareBytes })
+        let resources = VMResources(cpus: ProcessInfo.processInfo.activeProcessorCount, memoryInBytes: project.vmMemoryBytes)
         // 有源码挂载才有要共享的宿主机目录：它们和服务的绑定挂载是同一批（project.sourcePaths）
         let sources = GuardContainer.sources(project)
         let sourceMounts = try sources.directories.enumerated().map { i, directory throws(NapboxError) in
@@ -356,6 +356,8 @@ public actor Runtime {
                 // 服务都带框架默认的系统调用白名单（和 Docker 默认用的是同一份）。它不让建 vsock：服务够不到网络小容器
                 // 和 napboxd 的 vsock 端口，这条路不经过出网规则
                 c.seccompProfile = .default
+                // 挤一下再放开用（MemorySqueeze）：不设目标时气球是瘪的，和没有一样
+                c.extensions = [MemoryBalloon()]
             }
             // 只为了让虚拟机里有那块盘，不启动
             try await pod.addContainer(RuntimeContainer.name, rootfs: runtimeDisk) { c in
@@ -363,7 +365,7 @@ public actor Runtime {
             }
             try await pod.addContainer(GuardContainer.name, rootfs: guardRootfs) { c in
                 c.process.arguments = [GuardContainer.program]
-                c.process.environmentVariables += GuardContainer.hostServicesEnvironment(hostServicePorts)
+                c.process.environmentVariables += GuardContainer.environment(hostServicePorts: hostServicePorts)
                 // 它自己要在 vsock 上听 napboxd，重新挂文件时还要进服务的挂载命名空间：不带白名单
                 c.seccompProfile = .unconfined
                 c.mounts = LinuxContainer.defaultMounts() + sourceMounts + GuardContainer.populateMounts(project) + [GuardContainer.vmProcMount, GuardContainer.vmCgroupMount]

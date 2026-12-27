@@ -32,6 +32,23 @@ actor Daemon {
     var watchSessions: [String: WatchSession] = [:]
     /// 同时唤醒的环境数（meetingSum 实测 6 个同时唤醒基本不变慢）
     let wakeSlots = Slots(limit: 6)
+    /// 跨环境的内存预算：临时环境排队，别的只记账（Daemon+Memory.swift）
+    var memory = MemoryBudget(limit: MemoryBudget.limit(physicalMemory: ProcessInfo.processInfo.physicalMemory,
+                                                        environment: ProcessInfo.processInfo.environment))
+    /// 正在起虚拟机、还没进 running 的环境（launch 里），内存记账用
+    var launching: Set<String> = []
+    /// 挤一下再放开（Daemon+Squeeze.swift）：等着挤的环境，一次挤一台
+    var squeezeQueue: [(name: String, reason: SqueezeReason)] = []
+    var squeezeWorker: Task<Void, Never>?
+    /// 每个在跑的环境上次挤（或者看过不用挤）的时间
+    var lastSqueezed: [String: Date] = [:]
+    /// 本机内存压力的通知
+    var pressureSource: DispatchSourceMemoryPressure?
+    /// 闲置多久挤、胀到位后撑多久，测试里用环境变量改小、改大
+    let squeezeIdleSeconds = MemorySqueeze.seconds("NAPBOX_SQUEEZE_IDLE_SECONDS", in: ProcessInfo.processInfo.environment,
+                                                   default: MemorySqueeze.idleSeconds)
+    let squeezeHoldSeconds = MemorySqueeze.seconds("NAPBOX_SQUEEZE_HOLD_SECONDS", in: ProcessInfo.processInfo.environment,
+                                                   default: MemorySqueeze.holdSeconds)
     /// 同一个环境的操作排队执行（up 要等很久，期间别的请求照常处理）
     var queues: [String: Task<Void, Never>] = [:]
     /// 收到 SIGTERM 后不再起环境、不再回收：这时进来的连接、up、down 请求直接拒绝，免得虚拟机起到一半、
@@ -72,6 +89,7 @@ actor Daemon {
         }
         let count = store.state.environments.reduce(0) { $0 + $1.ports.count }
         print("读到 \(store.state.environments.count) 个环境，锁上 \(locks.lockedPorts.count)/\(count) 个端口")
+        print("内存预算 \(MemoryBudget.text(memory.limit))（本机 \(MemoryBudget.text(ProcessInfo.processInfo.physicalMemory))）")
     }
 
     /// 启动后、处理请求之前调用：先把上次没做完的回收和 reset 做完、删掉没有登记的环境留下的构建结果，
@@ -84,6 +102,8 @@ actor Daemon {
         await purgeRecycled()
         for env in store.state.environments { await syncListeners(env.name) }
         repeatEvery(Self.idleCheckSeconds) { await $0.sleepIdleEnvironments() }
+        repeatEvery(Self.idleCheckSeconds) { await $0.squeezeIdleEnvironments() }
+        watchMemoryPressure()
         repeatEvery(Self.worktreeCheckSeconds) { await $0.reclaimDeletedWorktrees() }
         repeatEvery(Self.purgeCheckSeconds) { await $0.purgeRecycled() }
     }
@@ -117,9 +137,7 @@ actor Daemon {
         await Requests.respond(to: request) {
             switch request.method {
             case Method.status:
-                return try Wire.value(status())
-            case Method.up:
-                return try Wire.value(try await up(try Requests.params(UpParams.self, request)))
+                return try Wire.value(await status())
             case Method.create:
                 return try Wire.value(try await create(try Requests.params(CreateParams.self, request)))
             case Method.wake:
@@ -146,10 +164,11 @@ actor Daemon {
 
     // MARK: - status
 
-    func status() -> StatusResult {
-        StatusResult(
+    func status() async -> StatusResult {
+        let memory = await memoryStatus()
+        return StatusResult(
             version: NapboxVersion.current, pid: getpid(), startedAt: startedAt,
-            environments: store.state.environments.map(info).sorted { $0.name < $1.name }
+            environments: store.state.environments.map(info).sorted { $0.name < $1.name }, memory: memory
         )
     }
 
@@ -270,6 +289,7 @@ actor Daemon {
     func shutdown() async {
         shuttingDown = true
         for task in periodic { task.cancel() }
+        pressureSource?.cancel()
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.runtime.stopBuilder() }
             for name in Set(queues.keys).union(running.keys) {

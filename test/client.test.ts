@@ -386,6 +386,7 @@ describe("假服务端：真实 napboxd 发不出来的回应", () => {
     pid: 1,
     startedAt: "2026-11-08T00:00:00Z",
     environments: [],
+    memory: { budgetBytes: 0, usedBytes: 0, holders: [], queue: [] },
   };
 
   /** 调用一次，返回实际发出的 params。回个错误结束这次调用 */
@@ -402,13 +403,17 @@ describe("假服务端：真实 napboxd 发不出来的回应", () => {
     return params;
   }
 
-  test("up 实际发出的请求：files、profiles、build 不写和传 undefined 都是空的，给了就原样发", async () => {
+  test("up 实际发出的请求：files、profiles、build、temp 不写和传 undefined 都是空的，给了就原样发；一组临时环境发 temps", async () => {
     const base = { cwd: "/r", environment: { A: "1" } };
-    const empty = { ...base, files: [], profiles: [], build: false };
+    const empty = { ...base, files: [], profiles: [], build: false, temps: [] };
     assert.deepEqual(await paramsSent((c) => c.up(base)), empty);
-    assert.deepEqual(await paramsSent((c) => c.up({ ...base, files: undefined, profiles: undefined, build: undefined })), empty);
+    assert.deepEqual(
+      await paramsSent((c) => c.up({ ...base, files: undefined, profiles: undefined, build: undefined, temp: undefined })),
+      empty,
+    );
     const given = { ...base, files: ["a.yaml"], profiles: ["p"], build: true };
-    assert.deepEqual(await paramsSent((c) => c.up(given)), given);
+    assert.deepEqual(await paramsSent((c) => c.up({ ...given, temp: "t1" })), { ...given, temps: ["t1"] });
+    assert.deepEqual(await paramsSent((c) => c.upTemporaries({ ...given, temps: ["t1", "t2"] })), { ...given, temps: ["t1", "t2"] });
   });
 
   test("create 实际发出的请求：可选字段不写和传 undefined 都是空的，egress 不发；给了就原样发", async () => {
@@ -483,7 +488,7 @@ describe("假服务端：真实 napboxd 发不出来的回应", () => {
   test("多出来的字段不管：不比版本，能用就继续用", async () => {
     await withServer(
       (socket) =>
-        socket.write(`${JSON.stringify({ id: 1, result: { ...status, memory: 1 }, later: true })}\n`),
+        socket.write(`${JSON.stringify({ id: 1, result: { ...status, cpu: 1 }, later: true })}\n`),
       async (client) => {
         const result = await client.status();
         assert.deepEqual(result, status);

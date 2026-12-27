@@ -50,6 +50,8 @@ actor ImageBuilder {
     /// 正在跑的构建虚拟机：napboxd 退出时要让引擎先退出再关（stopEngine）
     private var active: LinuxPod?
     private var stopping = false
+    /// 构建虚拟机在跑（内存预算记账用）
+    var running: Bool { active != nil }
 
     init(directory: URL, guardBinary: URL, disk: DataDisk, imageContent: URL) {
         self.directory = directory

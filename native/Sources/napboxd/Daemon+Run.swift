@@ -20,16 +20,26 @@ extension Daemon {
         )
         let callerGone = CallerGone()
         let foreground = ForegroundService(service: params.service, stdin: stdin, output: output, callerGone: callerGone)
+        let temporary = TemporaryEnvironment.generatedName()
+        // 和 up --temp 一样先排队等内存；命令行断开时不再排
+        let reserved = store.state.environmentName(for: location, temporary: temporary)
+        _ = try await admitTemporaries([(name: reserved, bytes: compose.project.vmMemoryBytes)]) { output.notice($0) }
         // 起环境排在队列里，不随命令行断开取消；断开时做个记号，构建、拉镜像完了看到就不再往下起。
         // 起不来时 launch 已经把它销毁了；还没登记就停下的，构建出来的镜像由 start 删掉
-        let name = try await withTaskCancellationHandler { () async throws(NapboxError) -> String in
-            try await startInWorktree(
-                location, temporary: TemporaryEnvironment.generatedName(), compose: compose, egress: params.egress,
-                rebuild: params.build, foreground: foreground
-            ).name
+        let started: Result<String, NapboxError> = await withTaskCancellationHandler {
+            do throws(NapboxError) {
+                return .success(try await startInWorktree(
+                    location, temporary: temporary, compose: compose, egress: params.egress,
+                    rebuild: params.build, foreground: foreground
+                ).name)
+            } catch {
+                return .failure(error)
+            }
         } onCancel: {
             callerGone.mark()
         }
+        memory.finish([reserved])
+        let name = try started.get()
 
         // 跑的期间占住环境：没有连接往来也不算闲置
         activity.hold(name)

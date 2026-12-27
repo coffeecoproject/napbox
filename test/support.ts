@@ -14,13 +14,14 @@ export interface Daemon {
   stop(signal: NodeJS.Signals): Promise<void>;
 }
 
-export async function startDaemon(supportDir: string, logFile: string): Promise<Daemon> {
+/** environment：napboxd 另外的环境变量（比如 NAPBOX_MEMORY_BUDGET_MB 调小内存预算） */
+export async function startDaemon(supportDir: string, logFile: string, environment: Record<string, string> = {}): Promise<Daemon> {
   const bin = process.env.NAPBOX_BIN;
   if (!bin) throw new Error("要从 scripts/test-client.sh 运行，它会编译并设好 NAPBOX_BIN");
   const socketPath = path.join(supportDir, "napboxd.sock");
   const log = openSync(logFile, "a");
   const child = spawn(path.join(bin, "napboxd"), {
-    env: { ...process.env, NAPBOX_SUPPORT_DIR: supportDir },
+    env: { ...process.env, ...environment, NAPBOX_SUPPORT_DIR: supportDir },
     stdio: ["ignore", log, log],
   });
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
