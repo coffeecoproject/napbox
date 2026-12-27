@@ -19,6 +19,30 @@ enum Images {
         }
     }
 
+    /// Dockerfile 里写的镜像名补全后是什么（拉镜像用）、交给 BuildKit 时叫什么（contextName）。补全不了的返回 nil，照旧由 BuildKit 自己查
+    static func buildContext(_ written: String) -> (reference: String, name: String)? {
+        guard let reference = try? normalize(written) else { return nil }
+        return (reference, contextName(written))
+    }
+
+    /// 镜像在 BuildKit 的 named context 里叫什么：和 dockerui 的 NamedContext 一样，ParseNormalizedNamed 再 FamiliarString，
+    /// 最后去掉结尾的 :latest。FamiliarString 只是去掉补全时加上的 docker.io/ 和官方镜像的 library/，所以直接从写法算：
+    /// 补全会改掉写法（Containerization 同时有 tag 和 digest 时只留 digest，没写 tag 时补 :latest），从补全后的算对不上。
+    /// `docker.io/library/node:22` → `node:22`，`alpine:latest` → `alpine`，`node:22@sha256:…` 不变，`ghcr.io/a/b:1` 不变
+    static func contextName(_ written: String) -> String {
+        var name = Substring(written)
+        // 第一段像域名（有 . 或 :、是 localhost）才是 registry，别的都在 docker.io 上
+        let first = name.prefix { $0 != "/" }
+        let hasDomain = first.count < name.count && (first.contains(".") || first.contains(":") || first == "localhost")
+        if !hasDomain || first == "docker.io" || first == "index.docker.io" {
+            if hasDomain { name = name.dropFirst(first.count + 1) }
+            let path = name.prefix { $0 != ":" && $0 != "@" }
+            if path.hasPrefix("library/"), !path.dropFirst("library/".count).contains("/") { name = name.dropFirst("library/".count) }
+        }
+        if name.hasSuffix(":latest") { name = name.dropLast(":latest".count) }
+        return String(name)
+    }
+
     /// 服务的镜像是构建出来的话，是哪一份 build：自己写了 build，或者 image 和同一份 compose 里一个写了 build 的
     /// 服务相同（Docker 里它们用的是同一个构建结果）。
     static func build(of service: Service, in project: ComposeProject) -> Build? {
@@ -109,18 +133,29 @@ enum Images {
     }
 
     /// pull_policy：always 每次拉；never 只用本地的；其余（默认 missing）本地没有才拉。
+    /// 本地这一版的 index 里有这个架构、只是当初没下载（拉的是别的架构）时，按这一版的 digest 补齐，不按标签拉：
+    /// 按标签拉，上游更新过就换成另一版，标签被挪走，用它的其他环境下次唤醒也跟着换了镜像（DESIGN「唤醒跟着标签换镜像」）。
+    /// 本地这一版根本没有这个架构（只拉过单架构的镜像，index 是拉的时候合成的），才按标签拉。
     static func fetch(_ reference: String, policy: PullPolicy?, store: ImageStore, service: String,
                       platform: ImagePlatform) async throws(NapboxError) -> Containerization.Image {
-        // 同名的镜像本地有、但拉的是别的架构时，这个架构的内容不在：当作本地没有
-        if policy != .always, let local = try? await store.get(reference: reference),
-           (try? await local.manifest(for: platform.oci)) != nil { return local }
+        var local: Containerization.Image?
+        if policy != .always, let found = try? await store.get(reference: reference) {
+            if (try? await found.manifest(for: platform.oci)) != nil { return found }
+            if let index = try? await found.index(), index.manifests.contains(where: { $0.platform == platform.oci }) { local = found }
+        }
         if policy == .never {
             throw NapboxError(.imageUnavailable, "\(service) 的镜像 \(reference) 本地没有 \(platform.rawValue) 版本，pull_policy 是 never")
         }
         do {
-            return try await store.pull(reference: reference, platform: platform.oci)
+            guard let local else { return try await store.pull(reference: reference, platform: platform.oci) }
+            let pinned = try "\(Reference.parse(reference).name)@\(local.digest)"
+            _ = try await store.pull(reference: pinned, platform: platform.oci)
+            // 内容进了镜像库，按 digest 拉时多出来的名字不留：原来的名字指的就是这一版，现在这个架构也有了
+            if pinned != reference { try await store.delete(reference: pinned) }
+            return try await store.get(reference: reference)
         } catch {
-            throw NapboxError(.imageUnavailable, "\(service) 的镜像 \(reference) 拉不下来：\(error)")
+            let version = local.map { "（本地那一版 \($0.digest)）" } ?? ""
+            throw NapboxError(.imageUnavailable, "\(service) 的镜像 \(reference)\(version) 拉不下来：\(error)")
         }
     }
 }

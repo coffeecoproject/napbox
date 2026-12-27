@@ -34,6 +34,14 @@ symlinkSync(path.join(real, "runc"), path.join(support, "runc"));
 startBuilderAtRandomAddress(support);
 const log = path.join(work, "napboxd.log");
 
+/** 镜像库里一个名字指着哪一版（根 digest） */
+function tagged(reference: string): string | undefined {
+  const names = JSON.parse(readFileSync(path.join(support, "images/state.json"), "utf8")) as Record<string, { digest: string }>;
+  return names[reference]?.digest;
+}
+/** 第一次 up 之后 alpine:3.20 指着的那一版：之后按别的架构用它，标签不该挪 */
+let alpineAtFirstUp: string | undefined;
+
 const DOCKERFILE = `FROM alpine:3.20 AS base
 ARG ARG1=default
 RUN apk add --no-cache curl >/dev/null && echo "$ARG1" > /arg.txt
@@ -215,6 +223,59 @@ describe("镜像构建", { concurrency: false }, () => {
     // build 定义相同只构建一次，worker 没有写 build，也没有自己的构建日志
     assert.equal(existsSync(path.join(path.dirname(buildLog("app")), "worker.log")), false);
     assert.equal(builderRunning(), false, "构建完虚拟机就关了");
+    alpineAtFirstUp = tagged("docker.io/library/alpine:3.20");
+  });
+
+  // 去 registry 查的两种日志：FROM 的镜像（[internal] load metadata for），`# syntax=` 的前端（resolve image config for）。
+  // 交了 named context 的是 [context 名字] load metadata for …@sha256:…，从镜像库读
+  const REGISTRY_LOOKUP = /\[internal\] load metadata for|resolve image config for docker-image:/;
+
+  test("Dockerfile 用到的镜像先拉进镜像库再交给构建：本地有的不去 registry 查", () => {
+    const text = readFileSync(buildLog("app"), "utf8");
+    assert.doesNotMatch(text, REGISTRY_LOOKUP);
+    assert.match(text, /\[context alpine:3\.20\] load metadata for docker\.io\/library\/alpine:3\.20@sha256:/);
+  });
+
+  test("# syntax= 的前端、FROM --platform=$BUILDPLATFORM、COPY --from 用到的镜像也从镜像库交给构建", async () => {
+    const dir = path.join(work, "syntax");
+    mkdirSync(dir, { recursive: true });
+    execFileSync("git", ["init", "-q", dir]);
+    writeFileSync(
+      path.join(dir, "Dockerfile"),
+      `# syntax=docker/dockerfile:1
+ARG ALPINE=alpine:3.20
+FROM --platform=$BUILDPLATFORM \${ALPINE} AS tool
+RUN uname -m > /tool.txt
+FROM \${ALPINE}
+COPY --from=tool /tool.txt /tool.txt
+COPY --from=busybox:1.36 /bin/busybox /busybox
+`,
+    );
+    writeFileSync(
+      path.join(dir, "compose.yaml"),
+      `services:\n  syntax-app:\n    build: {context: .}\n    platform: linux/amd64\n    command: ["sleep", "100000"]\n    stop_grace_period: 1s\n`,
+    );
+    try {
+      await client.up({ cwd: dir, environment: {} });
+      let text = "";
+      const { exitCode } = await client.exec({
+        target: { cwd: dir },
+        service: "syntax-app",
+        command: ["sh", "-c", "cat /tool.txt; uname -m; test -x /busybox"],
+        onOutput: (o) => {
+          text += Buffer.from(o.data).toString();
+        },
+      });
+      assert.equal(exitCode, 0, text);
+      // tool 阶段按构建虚拟机的架构跑，最后的镜像是 x86 的
+      assert.equal(text, "aarch64\nx86_64\n");
+      const log = readFileSync(buildLog("syntax-app"), "utf8");
+      assert.doesNotMatch(log, REGISTRY_LOOKUP);
+      assert.match(log, /\[context docker\/dockerfile:1\] load metadata for/);
+      assert.match(log, /\[context busybox:1\.36\] load metadata for/);
+    } finally {
+      await client.down({ cwd: dir }).catch(() => {});
+    }
   });
 
   test("构建缓存卷是标准格式的 ext4：有目录索引（dir_index）", () => {
@@ -709,6 +770,14 @@ ${service("built-intel", "    image: nbx-test-intel:v1\n    build: {context: .}\
     assert.equal(await sh("built-native", "cat /built-on.txt; uname -m"), "aarch64\naarch64\n");
     assert.equal(await sh("pulled-intel", "uname -m"), "x86_64\n");
     assert.equal(await sh("pulled-native", "uname -m"), "aarch64\n");
+  });
+
+  test("本地已有的标签按另一个架构用：补齐同一版，标签不挪（不按标签拉上游的新版）", () => {
+    // 第一组起来时记下的那一版。之后 # syntax= 那条和这一组都按 amd64 用过它
+    assert.ok(alpineAtFirstUp);
+    assert.equal(tagged("docker.io/library/alpine:3.20"), alpineAtFirstUp);
+    const names = Object.keys(JSON.parse(readFileSync(path.join(support, "images/state.json"), "utf8")) as object);
+    assert.deepEqual(names.filter((n) => n.startsWith("docker.io/library/alpine@")), [], "按 digest 补齐时多出来的名字要删掉");
   });
 
   test("save：构建并导出成一个 tar，名字照 compose，digest 是包里外层那份 index 的；不起环境，构建出来的不留", async () => {

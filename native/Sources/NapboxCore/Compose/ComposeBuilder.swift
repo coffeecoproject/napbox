@@ -537,7 +537,8 @@ struct ComposeBuilder {
             case "dockerfile": b.dockerfile = scalar(kv, "\(p).dockerfile")
             case "target": b.target = scalar(kv, "\(p).target")
             case "args": b.args = environment(kv, "\(p).args")
-            default: issues.append(.unsupported("\(p).\(k)：第一版只支持 context、dockerfile、target、args"))
+            case "pull": b.pull = bool(kv, "\(p).pull") == true ? true : nil
+            default: issues.append(.unsupported("\(p).\(k)：第一版只支持 context、dockerfile、target、args、pull"))
             }
         }
         // context 和 Dockerfile（没写也是 context 里的 Dockerfile）都是要读的宿主机路径。dockerfile 照旧存相对 context 的写法，
