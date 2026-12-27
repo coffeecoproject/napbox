@@ -37,6 +37,18 @@ actor Daemon {
                                                         environment: ProcessInfo.processInfo.environment))
     /// 正在起虚拟机、还没进 running 的环境（launch 里），内存记账用
     var launching: Set<String> = []
+    /// 挤一下再放开（Daemon+Squeeze.swift）：等着挤的环境，一次挤一台
+    var squeezeQueue: [(name: String, reason: SqueezeReason)] = []
+    var squeezeWorker: Task<Void, Never>?
+    /// 每个在跑的环境上次挤（或者看过不用挤）的时间
+    var lastSqueezed: [String: Date] = [:]
+    /// 本机内存压力的通知
+    var pressureSource: DispatchSourceMemoryPressure?
+    /// 闲置多久挤、胀到位后撑多久，测试里用环境变量改小、改大
+    let squeezeIdleSeconds = MemorySqueeze.seconds("NAPBOX_SQUEEZE_IDLE_SECONDS", in: ProcessInfo.processInfo.environment,
+                                                   default: MemorySqueeze.idleSeconds)
+    let squeezeHoldSeconds = MemorySqueeze.seconds("NAPBOX_SQUEEZE_HOLD_SECONDS", in: ProcessInfo.processInfo.environment,
+                                                   default: MemorySqueeze.holdSeconds)
     /// 同一个环境的操作排队执行（up 要等很久，期间别的请求照常处理）
     var queues: [String: Task<Void, Never>] = [:]
     /// 收到 SIGTERM 后不再起环境、不再回收：这时进来的连接、up、down 请求直接拒绝，免得虚拟机起到一半、
@@ -90,6 +102,8 @@ actor Daemon {
         await purgeRecycled()
         for env in store.state.environments { await syncListeners(env.name) }
         repeatEvery(Self.idleCheckSeconds) { await $0.sleepIdleEnvironments() }
+        repeatEvery(Self.idleCheckSeconds) { await $0.squeezeIdleEnvironments() }
+        watchMemoryPressure()
         repeatEvery(Self.worktreeCheckSeconds) { await $0.reclaimDeletedWorktrees() }
         repeatEvery(Self.purgeCheckSeconds) { await $0.purgeRecycled() }
     }
@@ -272,6 +286,7 @@ actor Daemon {
     func shutdown() async {
         shuttingDown = true
         for task in periodic { task.cancel() }
+        pressureSource?.cancel()
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.runtime.stopBuilder() }
             for name in Set(queues.keys).union(running.keys) {

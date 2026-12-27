@@ -19,8 +19,16 @@ import (
 // host.docker.internal:端口（hosts 里指到网桥地址）进来，经 vsock 连到宿主机上 napboxd 听的端口，由它在本机连 127.0.0.1:端口
 // （NapboxRuntime 的 HostServices）。不经过出网规则：服务到网桥地址是进虚拟机自己，不是转发（egress.go 只管转发）。
 //
-// 听哪些端口、听在哪个地址由 napboxd 用环境变量给（GuardContainer.hostServicesEnvironment），没给就不听。
-// 起的时候网桥可能还没建（第一个服务接上来时才建，network.go），所以用 IP_FREEBIND 先占住地址。
+// 听哪些端口、听在哪个地址由 napboxd 用环境变量给（GuardContainer.environment），没点名端口就不听。
+
+// 在网桥地址上听：起的时候网桥可能还没建（第一个服务接上来时才建，network.go），所以用 IP_FREEBIND 先占住地址
+var freebind = net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+	var set error
+	if err := c.Control(func(fd uintptr) { set = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_FREEBIND, 1) }); err != nil {
+		return err
+	}
+	return set
+}}
 
 // 和 HostServices.vsockPort 一致
 func hostServiceVsockPort(port int) uint32 { return 0x3000_0000 + uint32(port) }
@@ -31,7 +39,7 @@ func parseHostServices(ports, address string) ([]string, error) {
 		return nil, nil
 	}
 	if net.ParseIP(address).To4() == nil {
-		return nil, fmt.Errorf("NAPBOX_HOST_ADDRESS %q 不是 IPv4 地址", address)
+		return nil, fmt.Errorf("NAPBOX_BRIDGE_ADDRESS %q 不是 IPv4 地址", address)
 	}
 	var listen []string
 	for _, p := range strings.Fields(ports) {
@@ -45,20 +53,13 @@ func parseHostServices(ports, address string) ([]string, error) {
 }
 
 func serveHostServices() error {
-	listen, err := parseHostServices(os.Getenv("NAPBOX_HOST_SERVICES"), os.Getenv("NAPBOX_HOST_ADDRESS"))
+	listen, err := parseHostServices(os.Getenv("NAPBOX_HOST_SERVICES"), os.Getenv("NAPBOX_BRIDGE_ADDRESS"))
 	if err != nil || len(listen) == 0 {
 		return err
 	}
-	config := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
-		var set error
-		if err := c.Control(func(fd uintptr) { set = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_FREEBIND, 1) }); err != nil {
-			return err
-		}
-		return set
-	}}
 	errs := make(chan error, len(listen))
 	for _, address := range listen {
-		listener, err := config.Listen(context.Background(), "tcp4", address)
+		listener, err := freebind.Listen(context.Background(), "tcp4", address)
 		if err != nil {
 			return fmt.Errorf("连本机程序：听不了 %s：%w", address, err)
 		}

@@ -65,6 +65,12 @@ public actor RunningEnvironment {
     private var vmWatcher: Task<Void, Never>?
     /// 这个环境的虚拟机，起来时拿一次。停不下来时直接关它：那时 pod 的锁可能被卡住的请求占着，再去 pod 里拿会跟着卡住
     private var vm: (any VirtualMachineInstance)?
+    /// 正在挤内存（squeeze）：气球胀着。这时网络小容器报来卡住，先放开气球，不结束进程
+    private var squeezing = false
+    /// 挤到一半要提前放开的原因（有服务卡住、读不到虚拟机里的内存）
+    private var squeezeInterrupted: String?
+    /// 上次放开气球的时间：之后 stallGraceSeconds 内报来的卡住不结束进程
+    private var squeezeReleasedAt: Date?
     /// 当前的出网模式，和 open 模式下挡住的宿主机地址
     private var egress: EgressMode = .open
     private var blockedHostAddresses: [String] = []
@@ -155,6 +161,8 @@ public actor RunningEnvironment {
     @discardableResult
     public func stop(discarding: Bool = false) async -> StopOutcome {
         stopping = true
+        // 服务正常退出时可能还要内存（比如数据库收尾）
+        releaseBalloon()
         vmWatcher?.cancel()
         sourceStream?.stop()
         await sourceForwarder?.close()
@@ -381,10 +389,87 @@ public actor RunningEnvironment {
 
     private func handle(_ stall: MemoryStall) async {
         guard !stopping else { return }
+        // 挤着的时候卡住是气球占了内存：放开 0.03 秒就恢复（2026-12-04 实验），不结束进程
+        if squeezing {
+            squeezeInterrupted = "\(stall.service) 卡在内存上"
+            releaseBalloon()
+            print("环境 \(pod.id)：挤内存时 \(stall.service) 卡住了，先放开气球，不结束进程")
+            return
+        }
+        if let released = squeezeReleasedAt, Date().timeIntervalSince(released) < MemorySqueeze.stallGraceSeconds {
+            print("环境 \(pod.id)：\(stall.service) 的内存压力是刚才挤内存时的（放开 \(Int(Date().timeIntervalSince(released))) 秒），这次不结束进程")
+            return
+        }
         await signalInVM(stall.pid, .kill)
         let line = Data((stall.message + "\n").utf8)
         for name in Set([stall.service, stall.targetService]) { try? logs[name]?.write(line) }
         print("环境 \(pod.id)：\(stall.message)")
+    }
+
+    /// 挤一下再放开（MemorySqueeze）：按虚拟机里现在空闲的设气球目标，等胀到位、再撑 hold 秒让本机收回，然后调回上限。
+    /// 一次最多 inflateSeconds + hold 秒；期间有服务卡住（网络小容器报来）、读不到虚拟机里的内存（卡住时往虚拟机里执行命令
+    /// 会失败）、环境要停，都马上放开。不占着这个环境的别的操作。
+    /// - inflated：胀到位（或者等满 inflateSeconds）时调用一次，给的是那时气球多大
+    public func squeeze(hold: TimeInterval = MemorySqueeze.holdSeconds,
+                        inflated: @escaping @Sendable (UInt64) async -> Void = { _ in }) async -> SqueezeOutcome {
+        guard ready, !stopping, !squeezing, let project, let vm else { return .skipped("环境没在运行") }
+        guard let before = await guestMemory() else { return .skipped("读不到虚拟机里的内存") }
+        guard let balloon = MemorySqueeze.balloonBytes(free: before.free) else {
+            return .skipped("虚拟机里空闲的只有 \(MemoryStall.size(before.free))，不挤")
+        }
+        let limit = project.vmMemoryBytes
+        let started = Date()
+        do {
+            try MemoryBalloon.setTarget(vm, MemorySqueeze.target(limit: limit, balloon: balloon))
+        } catch {
+            return .skipped("设不了气球：\(error.message)")
+        }
+        squeezing = true
+        squeezeInterrupted = nil
+        var reached: UInt64 = 0
+        var inflatedAt: Date?
+        while squeezing, !stopping {
+            let elapsed = Date().timeIntervalSince(started)
+            if let inflatedAt, Date().timeIntervalSince(inflatedAt) >= hold { break }
+            if inflatedAt == nil, elapsed >= MemorySqueeze.inflateSeconds { // 胀不满也撑一会
+                inflatedAt = Date()
+                await inflated(reached)
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard squeezing else { break } // 等的时候被放开了
+            guard let now = await guestMemory() else {
+                squeezeInterrupted = "读不到虚拟机里的内存，可能有程序卡在内存上"
+                break
+            }
+            reached = max(reached, now.balloon)
+            if inflatedAt == nil, MemorySqueeze.inflated(now.balloon, toward: balloon) {
+                inflatedAt = Date()
+                await inflated(reached)
+            }
+        }
+        releaseBalloon()
+        return .squeezed(SqueezeOutcome.Squeezed(free: before.free, balloon: balloon, reached: reached,
+                                                 seconds: Date().timeIntervalSince(started), interrupted: squeezeInterrupted))
+    }
+
+    /// 把气球目标调回上限。挤着的时候才做
+    private func releaseBalloon() {
+        guard squeezing else { return }
+        squeezing = false
+        squeezeReleasedAt = Date()
+        guard let vm, let project else { return }
+        do {
+            try MemoryBalloon.setTarget(vm, MemorySqueeze.released(limit: project.vmMemoryBytes))
+        } catch {
+            print("环境 \(pod.id)：放开气球失败：\(error.message)")
+        }
+    }
+
+    /// 虚拟机里现在的空闲和气球大小（网络小容器读 /proc/meminfo）。卡住时执行不了，2 秒没回就算读不到
+    private func guestMemory() async -> MemorySqueeze.GuestMemory? {
+        let (code, output) = await exec(GuardContainer.name, [GuardContainer.program, "meminfo"], timeout: 2)
+        guard code == 0 else { return nil }
+        return MemorySqueeze.parse(meminfo: output)
     }
 
     /// 定时看虚拟机还在不在。Containerization 没有虚拟机停止的通知，也不把框架的 delegate 交出来，只能看状态。

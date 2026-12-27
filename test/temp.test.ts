@@ -477,6 +477,18 @@ describe("napbox run", { concurrency: false }, () => {
     await assertOnlyDevLeft();
   });
 
+  test("--egress none：查不到的名字连着查也马上失败，服务名照常", async () => {
+    // 断网时 DNS 只回 ICMP 不可达的话，alpine（musl）每次查都等满 10 秒；glibc 连着查时一半被限速，等满 5 秒
+    const script =
+      "s=$(date +%s); for i in 1 2 3 4 5 6 7 8; do getent hosts h$i.example.com && echo 查到了; done; " +
+      "echo $(( $(date +%s) - s )); getent hosts db > /dev/null && echo db";
+    const ran = await cli(cwd, ["run", "--egress", "none", "check", "--", "sh", "-c", script]);
+    const [seconds, ...rest] = ran.stdout.toString().trim().split("\n");
+    assert.deepEqual(rest, ["db"], ran.stderr.toString());
+    assert.ok(Number(seconds) <= 2, `连着查 8 个名字用了 ${seconds} 秒`);
+    await assertOnlyDevLeft();
+  });
+
   test("运行中 status 里看得到，登记的出网模式是给的那个；命令行被杀掉，环境照样销毁", async () => {
     const running = startCli(cwd, ["run", "--egress", "none", "--no-deps", "check", "--", "sleep", "600"]);
     const info = await runningEnvironment();
@@ -770,5 +782,54 @@ describe("内存预算：临时环境一组一组排队", { concurrency: false }
     );
     const settled = (await client.status()).memory;
     assert.deepEqual([settled.usedBytes, settled.queue.length], [3 * 1024 ** 3, 0]);
+  });
+});
+
+describe("内存回收：闲置的环境挤一下再放开", { concurrency: false }, () => {
+  // 一套 1.5G（一个没写上限的服务 1G + 虚拟机基础 512MB），刚起来虚拟机里空闲约 1G，挤得动。
+  // 闲置 5 秒就挤，胀到位后撑 45 秒再放开：第二条要在撑着的时候让程序要内存
+  const cwd = repo("squeeze", `services:\n  db:\n    image: alpine:3.20\n    command: ["sleep", "100000"]\n    stop_grace_period: 1s\n`);
+  const name = "squeeze/main/s1";
+  let daemon: Daemon;
+  const lines = (text: string) =>
+    readFileSync(log, "utf8")
+      .split("\n")
+      .filter((line) => line.includes(`环境 ${name} `) && line.includes(text));
+  const guest = async (...command: string[]) => {
+    const done = await cli(cwd, ["exec", "--temp", "s1", "db", "--", ...command]);
+    assert.equal(done.code, 0, done.stderr.toString());
+    return done.stdout.toString();
+  };
+
+  before(async () => {
+    daemon = await startDaemon(support, log, { NAPBOX_SQUEEZE_IDLE_SECONDS: "5", NAPBOX_SQUEEZE_HOLD_SECONDS: "45" });
+    await daemon.client.up({ cwd, environment: {}, temp: "s1" });
+  });
+  after(async () => {
+    await daemon.client.down({ cwd, temp: "s1" }, { discardData: true }).catch(() => {});
+    await daemon.stop("SIGTERM");
+  });
+
+  test("闲置了挤一次：气球胀起来，撑够了放开，虚拟机里的气球瘪回去", async () => {
+    await waitUntil("挤了一次", async () => lines("挤了一次内存").length >= 1, 120_000);
+    assert.doesNotMatch(lines("挤了一次内存")[0] ?? "", /提前放开/);
+    assert.equal(lines("气球胀到").length, 1);
+    await waitUntil("气球瘪回去", async () => /^Balloon:\s+0 kB/m.test(await guest("cat", "/proc/meminfo")), 30_000);
+    const vmstat = await guest("cat", "/proc/vmstat");
+    assert.ok(Number(/^balloon_inflate (\d+)/m.exec(vmstat)?.[1]) > 0, vmstat);
+  });
+
+  test("撑着的时候程序要的比留下的多：先放开气球，不结束进程，程序照常跑完", async () => {
+    const inflated = lines("气球胀到").length;
+    await waitUntil("又闲置了，气球又胀起来", async () => lines("气球胀到").length > inflated, 60_000);
+    const started = Date.now();
+    // dd 的缓冲区 900MB，读 /dev/zero 时每一页都写到：比挤的时候留下的 512MB 多
+    await guest("dd", "if=/dev/zero", "of=/dev/null", "bs=900M", "count=1");
+    const took = Date.now() - started;
+    assert.ok(took < 35_000, `dd 用了 ${took}ms：没有提前放开，撑满了 45 秒`);
+    await waitUntil("这次挤的结果写进日志", async () => lines("挤了一次内存").length >= 2, 30_000);
+    assert.match(lines("挤了一次内存")[1] ?? "", /提前放开/);
+    const serviceLog = (await cli(cwd, ["logs", "--temp", "s1", "db"])).stdout.toString();
+    assert.doesNotMatch(serviceLog, /结束了/, "挤出来的卡住不结束进程");
   });
 });

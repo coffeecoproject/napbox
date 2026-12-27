@@ -23,10 +23,11 @@ enum GuardContainer {
     /// 它在那里听点了名的端口（guard/hostservices.go）
     static let hostServicesName = "host.docker.internal"
 
-    /// 告诉它听哪些端口、听在哪个地址（guard/hostservices.go）。没点名时不给，它就不听
-    static func hostServicesEnvironment(_ ports: [Int]) -> [String] {
-        ports.isEmpty ? [] : ["NAPBOX_HOST_SERVICES=\(ports.map(String.init).joined(separator: " "))",
-                              "NAPBOX_HOST_ADDRESS=\(ServiceNetwork.gateway)"]
+    /// 网桥地址：断网时它在这里回答服务查名字（guard/offlinedns.go），点了名的本机程序端口也听在这里
+    /// （guard/hostservices.go）。没点名端口时不给 NAPBOX_HOST_SERVICES，它就不听那些
+    static func environment(hostServicePorts ports: [Int]) -> [String] {
+        ["NAPBOX_BRIDGE_ADDRESS=\(ServiceNetwork.gateway)"]
+            + (ports.isEmpty ? [] : ["NAPBOX_HOST_SERVICES=\(ports.map(String.init).joined(separator: " "))"])
     }
 
     /// 环境里的源码挂载在它这边怎么放：它也挂一份，通知才发得到（同一个目录在虚拟机里是同一份文件）。

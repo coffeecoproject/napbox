@@ -8,6 +8,7 @@
 //	napbox-guard egress open <DNS 服务器> [网段或地址...] | none   换掉所有服务的出网规则（一次事务，要 NET_ADMIN）
 //	napbox-guard listening <服务>   列出这个服务正在监听的 TCP 端口，一行一个
 //	napbox-guard sync         把虚拟机的文件系统刷到磁盘
+//	napbox-guard meminfo      输出虚拟机的 /proc/meminfo（napboxd 挤内存时看空闲和气球，MemorySqueeze）
 //	napbox-guard gateway <网关>   网关在不在这台虚拟机的网络上（gateway.go），起环境和构建时先查
 //	napbox-guard populate <服务的根文件系统> <卷在服务里的路径> <卷>   卷是空的就带上镜像里那个目录的内容（populate.go）
 //	napbox-guard rebind (<服务> <文件在这里的路径> <文件在服务里的路径> rw|ro)...   宿主机把挂进服务的单个文件换掉了，让服务挂上现在这个（rebind.go）
@@ -17,6 +18,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -45,12 +47,14 @@ func main() {
 		err = checkGateway(args[1])
 	case len(args) == 1 && args[0] == "sync":
 		syscall.Sync()
+	case len(args) == 1 && args[0] == "meminfo":
+		err = printMeminfo(os.Stdout)
 	case len(args) == 4 && args[0] == "populate":
 		err = populateVolume(args[1], args[2], args[3])
 	case len(args) >= 1 && args[0] == "rebind":
 		err = rebindFiles(args[1:], os.Stdout)
 	default:
-		err = fmt.Errorf("用法：napbox-guard [egress open <DNS 服务器> [网段或地址...] | egress none | listening <服务> | gateway <网关> | sync | populate <根文件系统> <路径> <卷> | rebind (<服务> <来源> <路径> rw|ro)...]")
+		err = fmt.Errorf("用法：napbox-guard [egress open <DNS 服务器> [网段或地址...] | egress none | listening <服务> | gateway <网关> | sync | meminfo | populate <根文件系统> <路径> <卷> | rebind (<服务> <来源> <路径> rw|ro)...]")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -60,7 +64,7 @@ func main() {
 
 func serve() {
 	// 这几个断了环境就没法用了（卡在内存上的服务没人处理也算）：退出，让 napboxd 按服务退出处理，不留一个看起来正常的环境
-	for _, listen := range []func() error{serveRelay, serveNotify, serveMemory, serveHostServices} {
+	for _, listen := range []func() error{serveRelay, serveNotify, serveMemory, serveHostServices, serveOfflineDNS} {
 		go func() {
 			if err := listen(); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -81,4 +85,14 @@ func serve() {
 			}
 		}
 	}
+}
+
+// /proc/meminfo 不分命名空间，容器里读到的就是整个虚拟机的
+func printMeminfo(w io.Writer) error {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(data)
+	return err
 }

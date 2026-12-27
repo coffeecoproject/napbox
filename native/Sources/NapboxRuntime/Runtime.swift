@@ -349,6 +349,8 @@ public actor Runtime {
                 // 服务都带框架默认的系统调用白名单（和 Docker 默认用的是同一份）。它不让建 vsock：服务够不到网络小容器
                 // 和 napboxd 的 vsock 端口，这条路不经过出网规则
                 c.seccompProfile = .default
+                // 挤一下再放开用（MemorySqueeze）：不设目标时气球是瘪的，和没有一样
+                c.extensions = [MemoryBalloon()]
             }
             // 只为了让虚拟机里有那块盘，不启动
             try await pod.addContainer(RuntimeContainer.name, rootfs: runtimeDisk) { c in
@@ -356,7 +358,7 @@ public actor Runtime {
             }
             try await pod.addContainer(GuardContainer.name, rootfs: guardRootfs) { c in
                 c.process.arguments = [GuardContainer.program]
-                c.process.environmentVariables += GuardContainer.hostServicesEnvironment(hostServicePorts)
+                c.process.environmentVariables += GuardContainer.environment(hostServicePorts: hostServicePorts)
                 // 它自己要在 vsock 上听 napboxd，重新挂文件时还要进服务的挂载命名空间：不带白名单
                 c.seccompProfile = .unconfined
                 c.mounts = LinuxContainer.defaultMounts() + sourceMounts + GuardContainer.populateMounts(project) + [GuardContainer.vmProcMount, GuardContainer.vmCgroupMount]

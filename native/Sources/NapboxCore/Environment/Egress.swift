@@ -1,5 +1,5 @@
-// 出网规则的内容：open 模式放行哪个 DNS、挡哪些网段和地址。napbox-guard 只按参数加规则，
-// 挡什么由这里决定。
+// 出网规则的内容：open 模式放行哪个 DNS、挡哪些网段和地址；none 模式发给哪个 DNS 的查询改由网桥地址上的
+// 网络小容器马上回"没有这个名字"。napbox-guard 只按参数加规则，挡什么由这里决定。
 import Foundation
 import NapboxProtocol
 
@@ -10,12 +10,12 @@ public enum EgressRules {
         "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10",
     ]
 
-    /// `napbox-guard egress` 后面的参数：`open <DNS 服务器> <要挡的网段或地址...>` 或 `none`
+    /// `napbox-guard egress` 后面的参数：`open <DNS 服务器> <要挡的网段或地址...>` 或 `none <DNS 服务器> <网桥地址>`
     /// - hostAddresses：宿主机自己的地址（先用 uncovered 去掉已经整段挡了的），只有 open 模式要
     public static func guardArguments(_ mode: EgressMode, hostAddresses: [String]) -> [String] {
         switch mode {
         case .open: ["open", AddressAllocator.gateway] + blockedRanges + hostAddresses
-        case .none: ["none"]
+        case .none: ["none", AddressAllocator.gateway, ServiceNetwork.gateway]
         }
     }
 
