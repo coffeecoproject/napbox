@@ -54,6 +54,40 @@ public struct SourceFileStat: Codable, Equatable, Sendable {
     }
 }
 
+/// 宿主机上要听变化的路径。送通知的那一路和 develop.watch 都从这里取：挂载、规则写的是什么就听什么，单个文件只听它自己。
+/// 不听文件所在的目录：那会连带 node_modules、构建产物、主目录里套着的别的 worktree，同一棵树上听的程序一多，
+/// 系统投递不过来就丢事件（DESIGN.md 第 2 节「丢事件和重扫」）。FSEvents 按路径筛，文件改名覆盖、先删后建、
+/// 开始时还不存在、后来建上层目录再写的都报得到；上层目录整个改名、搬进来、换掉时报不到（听上层目录也一样漏：
+/// 单个文件的挂载只认这个文件自己的路径）。已经在另一条路径下面的不再单独听。
+public enum HostWatchPaths {
+    public static func of(_ paths: [String]) -> [String] {
+        let unique = Set(paths)
+        return unique.filter { path in !unique.contains { path.hasPrefix($0 + "/") } }.sorted()
+    }
+}
+
+/// FSEvents 说丢了事件以后重扫：这些路径和下面，修改时间不早于 since（纳秒）的文件和目录。
+/// 只看修改时间：通知本身的 chmod 会改 ctime，看 ctime 的话每次重扫都把上一轮通知过的再发一遍。
+/// 搬进来的旧文件修改时间不变，但它所在的目录变了，通知那个目录，监听的程序会重新读它；删掉的也是这样。
+/// .git 和通知自己建的临时目录不进去，符号链接不跟。
+public enum SourceRescan {
+    public static func modified(_ targets: [String], since: Int64) -> [String] {
+        var result: [String] = []
+        for target in targets { walk(target, since: since, into: &result) }
+        return result
+    }
+
+    private static func walk(_ path: String, since: Int64, into result: inout [String]) {
+        guard let stat = SourceFileStat.of(path), !stat.isSpecial else { return }
+        if stat.modifiedNanoseconds >= since { result.append(path) }
+        guard stat.isDirectory else { return }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
+        where name != ".git" && !name.hasPrefix(SourceChangePlanner.signalPrefix) {
+            walk(path + "/" + name, since: since, into: &result)
+        }
+    }
+}
+
 public struct SourceChangePlanner {
     /// 在虚拟机里建又删的临时目录（guard/notify.go）的名字开头，宿主机也会收到这些变化
     public static let signalPrefix = ".napbox-notify-"
@@ -98,6 +132,37 @@ public struct SourceChangePlanner {
                 }
                 result[notification.path] = notification
             }
+        }
+        return result.values.sorted { $0.path < $1.path }
+    }
+
+    /// FSEvents 说这些路径下丢了事件之后要重扫的：落在挂载里的扫它自己，包着挂载的扫整个挂载
+    public func rescanTargets(dropped: [String]) -> [String] {
+        var targets: [String] = []
+        for path in dropped {
+            let inside = path.hasSuffix("/") ? path : path + "/" // 报在 / 上的包着所有挂载
+            for mount in mounts {
+                if mount.hostRoot == path || mount.hostRoot.hasPrefix(inside) {
+                    targets.append(mount.hostRoot)
+                } else if !mount.isFile, path.hasPrefix(mount.hostRoot + "/") {
+                    targets.append(path)
+                }
+            }
+        }
+        return HostWatchPaths.of(targets)
+    }
+
+    /// 所有挂载都丢了事件时要重扫的（rescanTargets 包着所有挂载时的结果）
+    public var allRescanTargets: [String] { HostWatchPaths.of(mounts.map(\.hostRoot)) }
+
+    /// 重扫找到的路径（SourceRescan）要发的通知。其中有挂载的根目录：根目录下有过增删，发一次根目录的信号
+    /// （平时根目录自己的变化不转发，见 relative）；其余的和平常的变化一样，刚通知过、样子没变的不再发。
+    public mutating func notifications(rescanned paths: [String], now: Date = Date(), stat: (String) -> SourceFileStat?) -> [SourceNotification] {
+        let found = Set(paths)
+        var result: [String: SourceNotification] = [:]
+        for notification in notifications(for: paths, now: now, stat: stat) { result[notification.path] = notification }
+        for mount in mounts where !mount.isFile && found.contains(mount.hostRoot) {
+            result[mount.guardRoot] = SourceNotification(path: mount.guardRoot, mode: nil)
         }
         return result.values.sorted { $0.path < $1.path }
     }

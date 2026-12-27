@@ -77,7 +77,8 @@ import NapboxProtocol
     @Test func singleFileRuleMapsToTargetItself() {
         let m = matcher([service([rule(.sync, "/r/a.conf", target: "/etc/a.conf")])])
         #expect(m.plan(service: "api", paths: ["/r/a.conf"]).syncs == [.init(hostPath: "/r/a.conf", containerPath: "/etc/a.conf")])
-        #expect(m.eventRoots { _ in false } == ["/r"])
+        // 只听这个文件，不听它所在的整个目录（HostWatchPaths）
+        #expect(m.eventPaths == ["/r/a.conf"])
         #expect(!m.watches("/r/a.conf.bak"))
     }
 

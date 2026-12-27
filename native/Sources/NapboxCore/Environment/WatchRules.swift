@@ -149,10 +149,8 @@ public struct WatchMatcher: Sendable {
         Array(Set(entries.filter { $0.service == service }.map(\.path))).sorted()
     }
 
-    /// 要听变化的目录。规则指向单个文件时听它所在的目录：保存常常是改名覆盖，文件换了一个
-    public func eventRoots(isDirectory: (String) -> Bool) -> [String] {
-        Array(Set(entries.map { isDirectory($0.path) ? $0.path : ($0.path as NSString).deletingLastPathComponent })).sorted()
-    }
+    /// 要听变化的路径：规则写的是什么就听什么（HostWatchPaths）
+    public var eventPaths: [String] { HostWatchPaths.of(entries.map(\.path)) }
 
     /// 这个路径的变化要不要看。不看 include：目录自己不匹配，搬进来的目录下面的文件可能匹配
     public func watches(_ path: String) -> Bool {

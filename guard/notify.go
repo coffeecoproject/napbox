@@ -4,6 +4,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,8 @@ import (
 //
 // 虚拟化框架不让改共享根目录的属性（报 EPERM），所以根目录下有文件被删时（item.Mode 为空）在里面建一个临时目录
 // 再删掉：内核发出 IN_CREATE 和 IN_DELETE，监听的程序会重新读这个目录，发现文件没了。
+// 临时目录的名字带上这个网络小容器自己的随机标识：几个环境可以挂同一个宿主机目录（开发环境和它的临时环境），
+// 序号各自从 1 数，只用序号会撞名，后建的那个报 file exists，这次的信号就没发出去。
 const notifyPort = 5301
 
 type notifyItem struct {
@@ -36,6 +40,15 @@ type notifyResult struct {
 }
 
 var notifySignals atomic.Uint64
+
+// 这个网络小容器的临时目录名里带的标识，见文件开头
+var notifySignalOwner = func() string {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}()
 
 func serveNotify() error {
 	return serveVsock(notifyPort, func(host *os.File) {
@@ -76,7 +89,7 @@ func applyNotification(item notifyItem) error {
 	if item.Mode != nil {
 		return unix.Chmod(item.Path, *item.Mode)
 	}
-	name := filepath.Join(item.Path, fmt.Sprintf(".napbox-notify-%d", notifySignals.Add(1)))
+	name := filepath.Join(item.Path, fmt.Sprintf(".napbox-notify-%s-%d", notifySignalOwner, notifySignals.Add(1)))
 	if err := unix.Mkdir(name, 0o755); err != nil {
 		return err
 	}

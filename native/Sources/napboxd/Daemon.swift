@@ -197,9 +197,12 @@ actor Daemon {
         return StaleCompose(changed: changed, last: "上次 up", again: "重新 napbox up\(temp)")
     }
 
-    /// status 里的 watchError：同步、重建的失败，加上 compose 改过时没做的那次重建（rebuildDeferred）
+    /// status 里的 watchError：同步、重建的失败，文件变化通知没送到容器，加上 compose 改过时没做的那次重建（rebuildDeferred）
     private func watchError(_ record: EnvironmentRecord, stale: StaleCompose?) -> String? {
         var errors = [sessions[record.name]?.watchError].compactMap { $0 }
+        if let problem = running[record.name]?.sourceNotifyProblem {
+            errors.append("宿主机上的改动没通知到容器里的服务（\(problem)），改过的文件服务可能没重新加载")
+        }
         if record.rebuildDeferred == true {
             let again = stale?.again ?? (record.owner == .worktree ? "重新 napbox up" : "重新 create")
             let when = stale.map { "compose 在\($0.last) 之后改过（\($0.changed)）" } ?? "当时 compose 改过"
