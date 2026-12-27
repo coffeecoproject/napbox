@@ -274,7 +274,7 @@ COPY --from=busybox:1.36 /bin/busybox /busybox
       assert.match(log, /\[context docker\/dockerfile:1\] load metadata for/);
       assert.match(log, /\[context busybox:1\.36\] load metadata for/);
     } finally {
-      await client.down({ cwd: dir }).catch(() => {});
+      await client.down({ cwd: dir }, { main: true }).catch(() => {});
     }
   });
 
