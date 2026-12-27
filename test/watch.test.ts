@@ -183,7 +183,7 @@ describe("文件变化通知", { concurrency: false }, () => {
     await waitEvent(0, "chokidar 准备好", (e) => e.event === "ready", 180_000);
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -498,7 +498,7 @@ describe("develop.watch", { concurrency: false }, () => {
     await client.up({ cwd: project, environment: {} });
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -804,7 +804,7 @@ describe("develop.watch", { concurrency: false }, () => {
   });
 
   test("down 之后不再有动静，日志里没有出错", async () => {
-    await client.down(target);
+    await client.down(target, { main: true });
     const logged = readFileSync(log, "utf8").length;
     write("src/after-down.txt", "x\n");
     await delay(1_500);

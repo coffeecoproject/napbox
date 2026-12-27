@@ -424,6 +424,11 @@ public actor Runtime {
         try storage.stageSeed(from: source, to: targetID, volumes: volumes)
     }
 
+    /// 把回收目录里一份的这些卷复制到环境的 incoming/，等 replaceVolumes 换进去。回收目录里的不动
+    public nonisolated func stageRecycled(_ spec: String, to record: EnvironmentRecord, volumes: [String]) throws(NapboxError) -> SeedSource {
+        try storage.stageRecycled(spec, to: record, volumes: volumes)
+    }
+
     /// napboxd 启动时：删掉没在换卷的环境留下的 incoming/ 和没拍完的快照
     public nonisolated func removeLeftoverSeeds(keepingIncoming ids: Set<String>) -> [String] {
         storage.removeLeftoverSeeds(keepingIncoming: ids)

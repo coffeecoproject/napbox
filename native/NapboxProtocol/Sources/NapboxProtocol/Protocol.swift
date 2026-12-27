@@ -115,6 +115,12 @@ public enum ErrorCode: String, Sendable {
     case ownerMismatch = "owner_mismatch"
     /// 临时环境一组要的内存单独就超过 napbox 的内存预算，或者排队等内存超过了时限
     case memoryBudget = "memory_budget"
+    /// down 写了要回收的环境名，按目录找到的环境不叫这个名字
+    case environmentMismatch = "environment_mismatch"
+    /// down 回收主目录的开发环境没写 main
+    case mainEnvironment = "main_environment"
+    /// reset 的 recycled 找不到回收的数据，或者那份里没有要的卷
+    case recycledNotFound = "recycled_not_found"
 }
 
 public enum Method {
@@ -299,11 +305,14 @@ public struct SeedSource: Codable, Sendable, Equatable {
     public var takenAt: Date
     /// 复制了哪些卷，按名字排序
     public var volumes: [String]
+    /// reset 的 recycled：不是快照，是从回收目录里这一份换回来的（takenAt 是它被回收的时间）
+    public var recycled: String?
 
-    public init(environment: String, takenAt: Date, volumes: [String]) {
+    public init(environment: String, takenAt: Date, volumes: [String], recycled: String? = nil) {
         self.environment = environment
         self.takenAt = takenAt
         self.volumes = volumes
+        self.recycled = recycled
     }
 }
 
@@ -456,10 +465,17 @@ public struct DownParams: Codable, Sendable {
     /// true：数据直接删掉，不在 recycled 留 7 天。只能用在调用方持有的环境（按 `{name, owner}` 指定），
     /// 别的环境带上报 usage_error。不写或 false：和命令行的 down 一样留 7 天（临时环境本来就直接删）
     public var discardData: Bool?
+    /// 要回收的环境名（比如 crocwork/mcn-talk）：不是 nil 时按 target 找到的环境要叫这个名字，对不上报 environment_mismatch、不回收。
+    /// MCP 工具必须给：不写目录时用的会话目录可能已经不是会话现在工作的 worktree
+    public var environment: String?
+    /// 主目录的开发环境要给 true 才回收（main_environment）：回收后主目录下次 up 是空数据，新 worktree 也没有快照可复制
+    public var main: Bool?
 
-    public init(target: EnvironmentTarget, discardData: Bool? = nil) {
+    public init(target: EnvironmentTarget, discardData: Bool? = nil, environment: String? = nil, main: Bool? = nil) {
         self.target = target
         self.discardData = discardData
+        self.environment = environment
+        self.main = main
     }
 }
 
@@ -527,11 +543,15 @@ public struct ResetParams: Codable, Sendable {
     public var volumes: [String]
     /// 不是 nil 时换成这个目录所在 worktree 的开发环境最新快照里的那份（同一个项目），否则换成空的
     public var from: String?
+    /// 不是 nil 时换成回收目录里的那份（down、reset 留下的，保留 7 天）：down 结果里的 keptDataAt、recycled 下的目录名，
+    /// 或者 latest（这个 worktree 最近一次回收、有这些卷的那份）。回收目录里的不动，可以再换。和 from 不能一起用
+    public var recycled: String?
 
-    public init(target: EnvironmentTarget, volumes: [String], from: String? = nil) {
+    public init(target: EnvironmentTarget, volumes: [String], from: String? = nil, recycled: String? = nil) {
         self.target = target
         self.volumes = volumes
         self.from = from
+        self.recycled = recycled
     }
 }
 

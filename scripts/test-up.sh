@@ -472,7 +472,9 @@ check "跟着日志的 logs -f 正常结束，标准错误说明环境回收了"
 check "另一个环境不受影响" test "$("$napbox" status | jq -c '[.environments[].name]')" = '["demo/main"]'
 
 echo "down"
-down="$(cd "$repo" && "$napbox" down)"
+refused="$(cd "$repo" && "$napbox" down)"
+check "主目录的开发环境不加 --main 不回收" test "$(code_of "$refused")" = main_environment -a "$("$napbox" status | jq '.environments | length')" = "1"
+down="$(cd "$repo" && "$napbox" down --main)"
 check "释放三个端口" test "$(jq -r '.releasedPorts | length' <<<"$down")" = "3"
 # 看还有没有程序在监听（不用试绑定：刚转发过的连接让端口处在 TIME_WAIT，不带 SO_REUSEADDR 会绑不上）
 check "端口确实放开了" python3 -I -c 'import socket,sys; s=socket.socket(); sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) != 0 else 1)' "$db"

@@ -269,7 +269,7 @@ struct Exec: ParsableCommand, RawOutput {
 }
 
 struct Reset: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "换掉数据卷：停掉环境，旧卷保留 7 天，换成空的（或者 --from 那个 worktree 的环境最新快照里的那份），再像 up 一样起来（一次性服务重新跑，迁移在新数据上跑），返回和 up 一样的结果。")
+    static let configuration = CommandConfiguration(abstract: "换掉数据卷：停掉环境，旧卷保留 7 天，换成空的（或者 --from 那个 worktree 的环境最新快照里的那份，或者 --recycled 回收目录里的那份），再像 up 一样起来（一次性服务重新跑，迁移在新数据上跑），返回和 up 一样的结果。")
 
     @Argument(help: "数据卷名（compose 里 volumes 下的名字），可以给几个")
     var volumes: [String]
@@ -277,9 +277,12 @@ struct Reset: ParsableCommand {
     @Option(help: "从这个目录所在 worktree 的开发环境最新的快照复制（同一个项目，比如主目录的路径）。快照要那边的 compose 声明了 x-napbox.seed，环境正常停下时才拍；源环境不用停")
     var from: String?
 
+    @Option(help: "换成回收目录里的那份（down、reset 留下的，保留 7 天）：down 结果里的 keptDataAt、recycled 下的目录名，或者 latest（这个 worktree 最近回收、有这些卷的那份）。回收目录里的不动。不能和 --from 一起用")
+    var recycled: String?
+
     func run() throws {
         let source = from.map { URL(fileURLWithPath: $0, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).standardizedFileURL.path }
-        let params = ResetParams(target: .currentDirectory, volumes: volumes, from: source)
+        let params = ResetParams(target: .currentDirectory, volumes: volumes, from: source, recycled: recycled)
         try Output.json(try Output.call(Method.reset, params: try Wire.value(params), as: EnvironmentInfo.self))
     }
 }
@@ -311,12 +314,15 @@ struct Egress: ParsableCommand {
 }
 
 struct Down: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "回收当前 worktree 的环境：停掉服务、释放端口，数据卷保留 7 天。加 --temp 是销毁临时环境，它的数据直接删掉。")
+    static let configuration = CommandConfiguration(abstract: "回收当前 worktree 的环境：停掉服务、释放端口，数据卷保留 7 天（重新 up 后可以 reset --recycled 换回来）。主目录的开发环境要加 --main。加 --temp 是销毁临时环境，它的数据直接删掉。")
 
     @OptionGroup var options: TargetOptions
 
+    @Flag(help: "回收的是主目录的开发环境：回收后主目录下次 up 是空数据，新 worktree 也没有它的快照可复制")
+    var main = false
+
     func run() throws {
-        let params = DownParams(target: options.target)
+        let params = DownParams(target: options.target, main: main ? true : nil)
         try Output.json(try Output.call(Method.down, params: try Wire.value(params), as: DownResult.self))
     }
 }

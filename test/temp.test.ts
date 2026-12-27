@@ -371,7 +371,7 @@ describe("临时环境", { concurrency: false }, () => {
     assert.equal(environmentDirectories(), 1);
     assert.equal(recycledEntries(), 0);
     assert.equal(await ask(portOf(t2)), undefined);
-    await client.down({ cwd });
+    await client.down({ cwd }, { main: true });
   });
 });
 
@@ -427,7 +427,7 @@ describe("napbox run", { concurrency: false }, () => {
   });
   after(async () => {
     await stopIdleEvents();
-    await client.down({ cwd });
+    await client.down({ cwd }, { main: true });
     await daemon.stop("SIGTERM");
   });
 
@@ -644,7 +644,7 @@ describe("MCP 工具：临时环境和 run", { concurrency: false }, () => {
   });
   after(async () => {
     await mcp.close();
-    await client.down({ cwd });
+    await client.down({ cwd }, { main: true });
     await daemon.stop("SIGTERM");
   });
 

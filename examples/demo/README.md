@@ -61,7 +61,7 @@ While it sleeps, the VM is stopped and its memory is back with macOS, but the po
 ## Clean up
 
 ```bash
-napbox down && cd ../napbox-demo && napbox down
+napbox down && cd ../napbox-demo && napbox down --main
 git worktree remove ../napbox-demo-feature
 ```
 

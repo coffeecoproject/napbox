@@ -83,8 +83,8 @@ All commands print JSON (`napbox status --text` prints a table).
 | `napbox exec <service> -- <command>` | Run a command in a service (not interactive) |
 | `napbox run <service> [-- <command>]` | Run one service once in a throwaway environment |
 | `napbox save -o <file> [service...]` | Build and export images as a tar that `docker image load` reads, without starting an environment |
-| `napbox reset <volume...> [--from <dir>]` | Empty named volumes, or with `--from` replace them with the latest snapshot of another worktree's environment of the same project (the old data is kept for 7 days) |
-| `napbox sleep` / `napbox down` | Sleep now / remove the environment (data kept for 7 days) |
+| `napbox reset <volume...> [--from <dir> \| --recycled <keptDataAt\|latest>]` | Empty named volumes, or with `--from` replace them with the latest snapshot of another worktree's environment of the same project, or with `--recycled` bring back data removed within the last 7 days (the old data is kept for 7 days) |
+| `napbox sleep` / `napbox down [--main]` | Sleep now / remove the environment (data kept for 7 days; the main checkout's dev environment needs `--main`) |
 | `napbox egress <open\|none>` | Switch network access |
 
 `--temp <name>` works with `up`, `env`, `logs`, `exec`, `egress` and `down`.

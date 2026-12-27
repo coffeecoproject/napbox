@@ -466,20 +466,33 @@ extension Daemon {
 
     // MARK: - reset
 
+    /// reset 换成什么：nil 是空的
+    enum ResetSource: Sendable {
+        /// 这个 worktree 的开发环境最新的快照
+        case snapshot(worktree: String)
+        /// 回收目录里的一份（ResetParams.recycled 的写法）
+        case recycled(String)
+    }
+
     /// 换掉数据卷，再像 up 一样起来（一次性服务重新跑，比如建库、迁移），返回和 up 一样的结果。用 up 时固定下来的定义。
     /// 旧卷移到 recycled 下保留 7 天。不带 from 换成空的；带 from 换成那个 worktree 的开发环境最新快照里的那份
-    /// （x-napbox.seed，同一个项目），源环境不用停、不受影响。
+    /// （x-napbox.seed，同一个项目），源环境不用停、不受影响；带 recycled 换成回收目录里的那份，那份不动。
     func reset(_ params: ResetParams) async throws(NapboxError) -> EnvironmentInfo {
         let record = try await record(for: params.target)
         if record.temporary != nil {
             throw NapboxError(.badRequest, "临时环境 \(record.name) 没有 reset：要空的数据就销毁了重新起（napbox down --temp \(record.temporary!)，再 napbox up --temp \(record.temporary!)）")
         }
         guard !params.volumes.isEmpty else { throw NapboxError(.badRequest, "reset 至少要给一个数据卷") }
-        var sourceWorktree: String?
-        if let from = params.from { sourceWorktree = try await seedSourceWorktree(from, for: record) }
+        var source: ResetSource?
+        switch (params.from, params.recycled) {
+        case (.some, .some): throw NapboxError(.badRequest, "from 和 recycled 只能给一个")
+        case (.some(let from), nil): source = .snapshot(worktree: try await seedSourceWorktree(from, for: record))
+        case (nil, .some(let recycled)): source = .recycled(recycled)
+        case (nil, nil): source = nil
+        }
         let volumes = Array(Set(params.volumes)).sorted()
-        return try await serialized(record.name) { [sourceWorktree] () throws(NapboxError) in
-            try await self.resetVolumes(record.name, volumes, sourceWorktree: sourceWorktree)
+        return try await serialized(record.name) { [source] () throws(NapboxError) in
+            try await self.resetVolumes(record.name, volumes, source: source)
         }
     }
 
@@ -498,7 +511,7 @@ extension Daemon {
         return location.worktree.path
     }
 
-    func resetVolumes(_ name: String, _ volumes: [String], sourceWorktree: String?) async throws(NapboxError) -> EnvironmentInfo {
+    func resetVolumes(_ name: String, _ volumes: [String], source: ResetSource?) async throws(NapboxError) -> EnvironmentInfo {
         if shuttingDown { throw Self.exiting }
         guard let record = store.state.environment(name), let project = record.definition else {
             throw NapboxError(.environmentNotFound, "环境 \(name) 没有登记或没有定义")
@@ -520,13 +533,18 @@ extension Daemon {
         if case .replaceVolumes(let pendingVolumes, let pendingSeed) = record.pending {
             _ = try finishReplace(record, volumes: pendingVolumes, seed: pendingSeed)
         }
-        // 先从源的快照复制好再停目标：源没有快照、快照里缺卷时目标原样不动
+        // 先复制好再停目标：源没有快照、快照或回收的那份里缺卷时目标原样不动
         var seed: SeedSource?
-        if let sourceWorktree {
+        switch source {
+        case .snapshot(let sourceWorktree):
             guard let source = store.state.environment(worktree: sourceWorktree, temporary: nil) else {
                 throw NapboxError(.environmentNotFound, "\(sourceWorktree) 还没有开发环境，也就没有快照：先在那边 napbox up，等它正常停下一次（闲置休眠或 napbox sleep）")
             }
             seed = try runtime.stageSeed(from: source, to: record.id, volumes: volumes)
+        case .recycled(let recycled):
+            seed = try runtime.stageRecycled(recycled, to: record, volumes: volumes)
+        case nil:
+            break
         }
         await stopRunning(name)
         do throws(NapboxError) {
@@ -548,7 +566,8 @@ extension Daemon {
     /// 换卷或写状态文件失败时记号留着（复制来的也留在 incoming/）：环境起来之前（launch）、napboxd 下次启动时接着做完，
     /// 在那之前环境起不来，不会在换了一半的卷上运行。
     func finishReplace(_ record: EnvironmentRecord, volumes: [String], seed: SeedSource?) throws(NapboxError) -> EnvironmentRecord {
-        let reason = "napbox reset " + volumes.joined(separator: " ") + (seed.map { "（从 \($0.environment) 的快照复制）" } ?? "")
+        let from = seed.map { $0.recycled.map { "（换回回收的 \(URL(fileURLWithPath: $0).lastPathComponent)）" } ?? "（从 \($0.environment) 的快照复制）" }
+        let reason = "napbox reset " + volumes.joined(separator: " ") + (from ?? "")
         try runtime.replaceVolumes(record, volumes: volumes, seed: seed != nil, reason: reason)
         return try store.update { (state: inout NapboxState) throws(NapboxError) -> EnvironmentRecord in
             guard let i = state.environments.firstIndex(where: { $0.name == record.name }) else {

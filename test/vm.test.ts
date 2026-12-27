@@ -621,7 +621,7 @@ describe("调用方持有的环境", { concurrency: false }, () => {
     });
     assert.equal(exitCode, 0);
     assert.equal(output, "在 worktree 里\n");
-    const down = await client.down(byDirectory);
+    const down = await client.down(byDirectory, { main: true });
     assert.equal(down.name, info.name);
     assert.deepEqual(down.releasedPorts, info.hostPorts.map((p) => p.hostPort).sort((a, b) => a - b), "本机进程的端口也放开");
     await rejectsWithCode(client.environment(byDirectory), "environment_not_found");
@@ -1519,7 +1519,7 @@ describe("服务的内存", { concurrency: false }, () => {
     await client.up({ cwd: worktree, environment: {} });
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -1575,7 +1575,7 @@ volumes:
     client = daemon.client;
   });
   after(async () => {
-    await client.down(byDirectory).catch(() => {});
+    await client.down(byDirectory, { main: true }).catch(() => {});
     await client.down(byName).catch(() => {});
     await daemon.stop("SIGTERM");
   });
@@ -1688,7 +1688,7 @@ describe("源码挂载：宿主机改完马上 exec", { concurrency: false }, ()
     await client.up({ cwd: directory, environment: {} });
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -1856,7 +1856,7 @@ volumes:
     await client.up({ cwd: directory, environment: {} });
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -1929,7 +1929,7 @@ volumes:
       assert.equal(exitCode, 0, stdout);
       assert.equal(stdout, "back\n");
     } finally {
-      await client.down(other).catch(() => {});
+      await client.down(other, { main: true }).catch(() => {});
     }
   });
 
@@ -1954,7 +1954,7 @@ volumes:
       assert.equal((await client.reset(other, ["data"])).state, "running");
       assert.equal(await marker(), "", "放回去以后 reset 照常换成空卷");
     } finally {
-      await client.down(other).catch(() => {});
+      await client.down(other, { main: true }).catch(() => {});
     }
   });
 
@@ -2002,7 +2002,7 @@ volumes:
       assert.equal((await client.up({ cwd: staleCompose, environment: {} })).composeChanged, undefined);
       assert.equal((await client.runs(other)).runs.length, runs, "定义没变，不该重启");
     } finally {
-      await client.down(other).catch(() => {});
+      await client.down(other, { main: true }).catch(() => {});
     }
   });
 
@@ -2189,7 +2189,7 @@ volumes:
     await client.up({ cwd: directory, environment: {} });
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -2630,7 +2630,7 @@ volumes:
   });
 
   after(async () => {
-    for (const cwd of [branch, later, main, slowBranch, slow]) await client.down(at(cwd)).catch(() => {});
+    for (const cwd of [branch, later, main, slowBranch, slow]) await client.down(at(cwd), { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -2681,6 +2681,34 @@ volumes:
     assert.equal((await client.environment(at(main))).state, "sleeping", "复制不唤醒源环境");
     await client.reset(at(branch), ["data"]);
     assert.equal((await execIn(client, at(branch), "app", ["test", "-e", "/data/v"])).exitCode, 1);
+  });
+
+  test("down 名字对不上、主目录没写 main 都不回收；reset 的 recycled 换回回收的数据，回收目录里的不动", async () => {
+    await write(branch, "keep");
+    const name = (await client.environment(at(branch))).name;
+    const mismatch = await rejectsWithCode(client.down(at(branch), { environment: "seed/other" }), "environment_mismatch");
+    assert.ok(mismatch.message.includes(name), mismatch.message);
+    const mainName = (await client.environment(at(main))).name;
+    await rejectsWithCode(client.down(at(main), { environment: mainName }), "main_environment");
+    assert.equal((await client.environment(at(main))).name, mainName, "没写 main 时主目录的环境还在");
+    const downed = await client.down(at(branch), { environment: name });
+    assert.equal(downed.name, name);
+    assert.ok(downed.keptDataAt);
+    // 回收后再 up 是新环境：第一次创建，从主目录的快照复制
+    assert.ok((await client.up({ cwd: branch, environment: {} })).seededFrom);
+    assert.equal(await read(branch), "v2\n");
+    await rejectsWithCode(client.reset(at(branch), ["data"], { recycled: "nope" }), "recycled_not_found");
+    await rejectsWithCode(client.reset(at(branch), ["data"], { from: main, recycled: "latest" }), "bad_request");
+    const restored = await client.reset(at(branch), ["data"], { recycled: "latest" });
+    assert.equal(restored.seededFrom?.recycled, downed.keptDataAt);
+    assert.equal(restored.seededFrom?.environment, name);
+    assert.deepEqual(restored.seededFrom?.volumes, ["data"]);
+    assert.equal(await read(branch), "keep\n");
+    assert.equal((await client.runs(at(branch))).runs.at(-1)?.purpose, "reset");
+    // 回收目录里的那份不动，按 keptDataAt 指定还能再换一次
+    await write(branch, "changed");
+    await client.reset(at(branch), ["data"], { recycled: downed.keptDataAt });
+    assert.equal(await read(branch), "keep\n");
   });
 
   test("没正常停下（napboxd 被强杀）不拍快照，留着上一份", async () => {

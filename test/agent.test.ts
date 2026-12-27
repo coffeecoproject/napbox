@@ -120,7 +120,7 @@ test("MCP：调用真实的 napboxd，错误和命令行格式一样", async (t)
   // temp 传到了 napboxd：找的是那个临时环境。名字写得对不对只有 up 查，别的就是找不到
   for (const [name, args] of [
     ["env", {}],
-    ["down", {}],
+    ["down", { environment: "mcp-repo/main/t1" }],
     ["egress", { mode: "none" }],
     ["logs", { service: "a" }],
     ["exec", { service: "a", command: ["true"] }],
@@ -130,6 +130,8 @@ test("MCP：调用真实的 napboxd，错误和命令行格式一样", async (t)
     assert.ok(missing.value.error.message.includes("t1"), `${name}：${missing.value.error.message}`);
   }
   assert.equal((await client.tool("up", { temp: "A/b" })).value.error.code, "bad_request");
+  // down 要写明回收哪个环境：不写目录时的会话目录可能已经不是会话现在工作的 worktree
+  assert.equal((await client.tool("down", {})).value.error.code, "usage_error");
   assert.equal((await client.tool("sleep", { temp: "t1" })).value.error.code, "usage_error");
   const run = await client.tool("run", { service: "a" });
   assert.equal(run.isError, true);

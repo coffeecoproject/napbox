@@ -257,8 +257,8 @@ export const tools: readonly Tool[] = [
     name: "reset",
     title: "换掉数据卷",
     description:
-      "把数据卷换成空的，或者用 from 换成别的 worktree（比如主目录）环境最新快照里的那份，再重新起环境（一次性服务会重跑，迁移在新数据上跑）。" +
-      "没点名的数据卷不动。旧数据保留 7 天。快照是源环境正常停下（闲置休眠、sleep）时拍的，要它的 compose 声明了 x-napbox.seed；复制不影响源环境。",
+      "把数据卷换成空的，或者用 from 换成别的 worktree（比如主目录）环境最新快照里的那份，或者用 recycled 换回回收目录里的那份，再重新起环境（一次性服务会重跑，迁移在新数据上跑）。" +
+      "没点名的数据卷不动。旧数据保留 7 天。快照是源环境正常停下（闲置休眠、sleep）时拍的，要它的 compose 声明了 x-napbox.seed；复制不影响源环境，回收目录里的也不动。",
     input: z.strictObject({
       directory,
       volumes: z.array(z.string()).min(1).describe("数据卷名，可以给几个"),
@@ -266,12 +266,19 @@ export const tools: readonly Tool[] = [
         .string()
         .optional()
         .describe("从这个目录所在 worktree 的开发环境的快照复制，比如主目录的路径；同一个项目。不写是换成空的"),
+      recycled: z
+        .string()
+        .optional()
+        .describe(
+          "换回回收目录里的那份（down、reset 留下的，保留 7 天）：down 结果里的 keptDataAt、recycled 下的目录名，或者 latest（这个 worktree 最近回收、有这些卷的那份）。不能和 from 一起给",
+        ),
     }),
     annotations: DESTROY,
     async run(args, context) {
       const base = await context.sessionDirectory();
       return context.client.reset(await target(args, context), args.volumes, {
         from: args.from === undefined ? undefined : path.resolve(base, args.from),
+        recycled: args.recycled,
       });
     },
   }),
@@ -289,11 +296,24 @@ export const tools: readonly Tool[] = [
     name: "down",
     title: "回收环境",
     description:
-      "回收当前 worktree 的环境：停掉服务、释放端口，数据保留 7 天后删除。只是不用了不需要回收，它会自己休眠。传 temp 是销毁那个临时环境，它的数据直接删掉。",
-    input: z.strictObject({ directory, temp }),
+      "回收环境：停掉服务、释放端口，数据保留 7 天（重新 up 后可以 reset 的 recycled 换回来）。只是不用了不需要回收，它会自己休眠。" +
+      "传 temp 是销毁那个临时环境，它的数据直接删掉。environment 写要回收的环境名，和按目录找到的对不上就不回收。",
+    input: z.strictObject({
+      directory,
+      temp,
+      environment: z
+        .string()
+        .describe(
+          "要回收的环境名，比如 crocwork/mcn-talk，临时环境是 crocwork/mcn-talk/e2e-0；从 up、env、status 的结果里取，不要按目录名猜",
+        ),
+      main: z
+        .boolean()
+        .optional()
+        .describe("回收的是主目录的开发环境时传 true：回收后主目录下次 up 是空数据，新 worktree 也没有它的快照可复制。先问用户"),
+    }),
     annotations: DESTROY,
     async run(args, context) {
-      return context.client.down(await target(args, context));
+      return context.client.down(await target(args, context), { environment: args.environment, main: args.main });
     },
   }),
   define({
