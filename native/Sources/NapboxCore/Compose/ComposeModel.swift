@@ -112,6 +112,9 @@ public struct Build: Codable, Equatable, Sendable {
     public var dockerfile: String?
     public var target: String?
     public var args: [String: String]
+    /// build.pull：每次构建都重新拉 Dockerfile 用到的镜像（docker compose build --pull）。只存 true：没写和 false 一样，
+    /// 编码时没有这一项，构建出来的镜像名（Images.builtReference）不变
+    public var pull: Bool? = nil
 }
 
 /// 服务的镜像架构。linux/amd64 的服务在虚拟机里由 Rosetta 执行，用来在本机构建、运行要发到 x86 服务器的镜像

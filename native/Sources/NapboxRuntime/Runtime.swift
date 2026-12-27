@@ -48,14 +48,20 @@ public actor Runtime {
         storage = Storage(root: supportDirectory)
         guardBinary = programs.appending(path: "napbox-guard")
         disk = DataDisk(programs: programs)
-        builder = ImageBuilder(directory: supportDirectory.appending(path: "builder"), guardBinary: guardBinary, disk: disk)
+        builder = ImageBuilder(directory: supportDirectory.appending(path: "builder"), guardBinary: guardBinary, disk: disk,
+                               imageContent: Self.imageContent(supportDirectory: supportDirectory))
         templates = RootfsTemplates(root: supportDirectory.appending(path: "rootfs-templates"))
     }
 
     static func openImageStore(supportDirectory: URL) throws -> ImageStore {
         let images = supportDirectory.appending(path: "images")
         try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
-        return try ImageStore(path: images, contentStore: try LocalContentStore(path: images.appending(path: "content")))
+        return try ImageStore(path: images, contentStore: try LocalContentStore(path: imageContent(supportDirectory: supportDirectory)))
+    }
+
+    /// 镜像库的内容目录：blobs/sha256/<digest>，和 OCI 镜像布局的 blobs 一样。构建虚拟机只读共享它（ImageBuilder）
+    static func imageContent(supportDirectory: URL) -> URL {
+        supportDirectory.appending(path: "images/content")
     }
 
     /// 内核、runc、Rosetta、镜像库、vminit。第一次起环境时准备，之后复用。
@@ -132,7 +138,8 @@ public actor Runtime {
     }
 
     /// 构建写了 build 的服务的镜像，规则和 Docker 一样：镜像还没有才构建，pull_policy: build 和 force（up --build）
-    /// 每次都构建。build 定义一样的只构建一次。返回有没有镜像变了（构建了但内容一样不算），在跑的环境要靠它决定重不重启。
+    /// 每次都构建。build 定义一样的只构建一次。构建时 Dockerfile 用到的镜像本地有就不联网
+    /// （ImageBuilder.baseImages）。返回有没有镜像变了（构建了但内容一样不算），在跑的环境要靠它决定重不重启。
     /// - access：怎么碰宿主机上的文件（confine 的：Dockerfile 和忽略文件按它读，构建虚拟机只共享代码目录本身）。
     ///   context 和 Dockerfile 在不在代码目录以内，调用方先查过（checkHostMounts）
     public func buildImages(_ project: ComposeProject, environment name: String, force: Bool,

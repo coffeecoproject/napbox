@@ -44,15 +44,18 @@ actor ImageBuilder {
     private let guardBinary: URL
     /// 建构建缓存那块盘
     private let disk: DataDisk
+    /// 镜像库的内容目录，只读共享进构建虚拟机，Dockerfile 用到的镜像从这里读（baseImages）
+    private let imageContent: URL
     private let queue = Slots(limit: 1)
     /// 正在跑的构建虚拟机：napboxd 退出时要让引擎先退出再关（stopEngine）
     private var active: LinuxPod?
     private var stopping = false
 
-    init(directory: URL, guardBinary: URL, disk: DataDisk) {
+    init(directory: URL, guardBinary: URL, disk: DataDisk, imageContent: URL) {
         self.directory = directory
         self.guardBinary = guardBinary
         self.disk = disk
+        self.imageContent = imageContent
     }
 
     private var exiting: NapboxError { NapboxError(.daemonUnavailable, "napboxd 正在退出") }
@@ -86,6 +89,7 @@ actor ImageBuilder {
         defer { try? FileManager.default.removeItem(at: output) } // napbox 自己的临时目录
         let staged = try stage(dockerfile, context: request.build.context, access: request.access)
         defer { try? FileManager.default.removeItem(at: staged) }
+        let contexts = try await baseImages(request, dockerfile: staged.appending(path: dockerfile.name), store: store)
         let logs = try prepareLogs(request)
         defer {
             logs.build.close()
@@ -97,7 +101,7 @@ actor ImageBuilder {
         do {
             pod = try await makePod(
                 request, dockerfile: staged, rootfs: rootfs, config: config, cache: cache, output: output,
-                engineLog: logs.engine, vmm: vmm
+                sharesImages: !contexts.isEmpty, engineLog: logs.engine, vmm: vmm
             )
             try await pod.create()
         } catch {
@@ -119,7 +123,7 @@ actor ImageBuilder {
             await stopEngine()
             throw error
         }
-        let failure = await runBuild(request, dockerfile: dockerfile, in: pod, logs: logs)
+        let failure = await runBuild(request, dockerfile: dockerfile, contexts: contexts, in: pod, logs: logs)
         await stopEngine()
         if stopping { throw exiting }
         if let failure { throw failure }
@@ -190,6 +194,63 @@ actor ImageBuilder {
         rules.append(Data("\n**/.napbox\n".utf8))
         try write(rules, to: staged.appending(path: ignoreName))
         return staged
+    }
+
+    /// 交给 BuildKit 的一个镜像：Dockerfile 里用到它的地方由 named context 换成镜像库里的这份
+    struct NamedContext: Equatable {
+        /// BuildKit 找 named context 用的名字（Images.contextName）
+        var name: String
+        /// 镜像库里的根 digest（一般是 index，BuildKit 按平台从里面选）
+        var digest: String
+    }
+
+    /// 镜像库在 buildctl 里的名字（--oci-layout）和它在构建虚拟机里的位置
+    static let imageStoreID = "napbox"
+    static let imageStorePath = "/napbox-images"
+
+    /// 构建前把 Dockerfile 用到的镜像（FROM、COPY --from、RUN --mount from，加上 `# syntax=` 的前端）拉进镜像库：
+    /// 默认和 pull_policy: missing 一样本地有就不联网（Docker 没写 --pull 时也用本地的），写了 build.pull 每次重新拉。
+    /// 拉好的作为 named context 交给 BuildKit，它从只读共享的镜像库读，
+    /// 不再去 registry 查。不交的话，就算层都有缓存，BuildKit 每次也要联网查一遍镜像名现在对应哪个 digest
+    /// （构建日志里的 `[internal] load metadata for`），没网就构建不了；构建引擎用的 OCI worker 没有镜像库，
+    /// image-resolve-mode=local 也不起作用。
+    /// Dockerfile 里认不出、展开不了的镜像不交，照旧由 BuildKit 自己查（DockerfileImages）；
+    /// 和阶段同名的也不交：BuildKit 会拿阶段名找 named context，找到了整个阶段就被换掉
+    private func baseImages(_ request: Request, dockerfile: URL, store: ImageStore) async throws(NapboxError) -> [NamedContext] {
+        // 刚从项目里复制出来的，读不了的话 stage 已经报错了
+        let text = (try? String(contentsOf: dockerfile, encoding: .utf8)) ?? ""
+        let scan = DockerfileImages.scan(text, args: request.build.args, target: request.build.target, platform: request.platform)
+        var uses = scan.images
+        if let syntax = scan.syntax { uses.append(DockerfileImages.Use(syntax, DockerfileImages.buildPlatform)) }
+
+        // 同一个镜像可能按两个架构用（FROM --platform=$BUILDPLATFORM 和 FROM 各一次）：两个都拉进同一个镜像名，交一个 context
+        var wanted: [(reference: String, name: String, platforms: [ImagePlatform])] = []
+        for use in uses {
+            guard let (reference, name) = Images.buildContext(use.reference), !scan.stages.contains(name) else { continue }
+            if let i = wanted.firstIndex(where: { $0.reference == reference }) {
+                if !wanted[i].platforms.contains(use.platform) { wanted[i].platforms.append(use.platform) }
+            } else {
+                wanted.append((reference, name, [use.platform]))
+            }
+        }
+        var contexts: [NamedContext] = []
+        for w in wanted {
+            var digest = ""
+            for platform in w.platforms {
+                let image = try await Images.fetch(w.reference, policy: request.build.pull == true ? .always : .missing, store: store,
+                                                   service: "\(request.service) 的 Dockerfile", platform: platform)
+                digest = image.digest
+            }
+            contexts.append(NamedContext(name: w.name, digest: digest))
+        }
+        return contexts
+    }
+
+    /// buildctl 交 named context 的参数
+    static func contextArguments(_ contexts: [NamedContext]) -> [String] {
+        guard !contexts.isEmpty else { return [] }
+        return ["--oci-layout", "\(imageStoreID)=\(imageStorePath)"]
+            + contexts.flatMap { ["--opt", "context:\($0.name)=oci-layout://\(imageStoreID)@\($0.digest)"] }
     }
 
     private func engineImage(store: ImageStore) async throws(NapboxError) -> Containerization.Image {
@@ -274,7 +335,7 @@ actor ImageBuilder {
     }
 
     private func makePod(_ request: Request, dockerfile: URL, rootfs: Containerization.Mount, config: ImageConfig, cache: URL,
-                         output: URL, engineLog: LogFile, vmm: VZVirtualMachineManager) async throws -> LinuxPod {
+                         output: URL, sharesImages: Bool, engineLog: LogFile, vmm: VZVirtualMachineManager) async throws -> LinuxPod {
         let ip = nextAddress()
         let cidr = try CIDRv4("\(ip)/24")
         let gateway = try IPv4Address(AddressAllocator.gateway)
@@ -284,6 +345,9 @@ actor ImageBuilder {
         // context 只读：confine 时共享的是代码目录本身（只读），context 在虚拟机里从它绑定
         let shares = HostShares(request.access, readOnly: true)
         let context = [try shares.mount(request.build.context, destination: "/ctx")] + (shares.root(destination: "/napbox-confined").map { [$0] } ?? [])
+        // 镜像库只读：构建只从里面读 Dockerfile 用到的镜像（baseImages）
+        let imageShares: [Containerization.Mount] = sharesImages
+            ? [.share(source: imageContent.path, destination: Self.imageStorePath, options: ["ro"])] : []
         let pod = try LinuxPod("napbox-builder", vmm: vmm, vm: VMResources(cpus: cpus, memoryInBytes: Self.memoryBytes)) { c in
             c.interfaces = [NATInterface(ipv4Address: cidr, ipv4Gateway: gateway, macAddress: mac)]
             c.dns = DNS(nameservers: [AddressAllocator.gateway])
@@ -309,7 +373,7 @@ actor ImageBuilder {
                 .share(source: dockerfile.path, destination: "/dockerfile", options: ["ro"]),
                 .share(source: output.path, destination: "/out", options: []),
                 .share(source: guardProgram.path, destination: Self.guardPath, options: ["ro"]),
-            ]
+            ] + imageShares
         }
         return pod
     }
@@ -317,7 +381,8 @@ actor ImageBuilder {
     // MARK: - 构建
 
     /// 跑 buildctl（引擎已经就绪）。失败时返回错误（这时还要先停虚拟机），成功返回 nil。
-    private func runBuild(_ request: Request, dockerfile: Dockerfile, in pod: LinuxPod, logs: Logs) async -> NapboxError? {
+    private func runBuild(_ request: Request, dockerfile: Dockerfile, contexts: [NamedContext], in pod: LinuxPod,
+                          logs: Logs) async -> NapboxError? {
         var arguments = [
             "buildctl", "build", "--progress", "plain", "--frontend", "dockerfile.v0",
             "--local", "context=/ctx", "--local", "dockerfile=/dockerfile", "--opt", "filename=\(dockerfile.name)",
@@ -327,6 +392,7 @@ actor ImageBuilder {
         for (key, value) in request.build.args.sorted(by: { $0.key < $1.key }) {
             arguments += ["--opt", "build-arg:\(key)=\(value)"]
         }
+        arguments += Self.contextArguments(contexts)
         arguments += ["--output", "type=oci,tar=false,dest=/out/layout,name=\(request.reference)"]
         let code: Int32
         do {

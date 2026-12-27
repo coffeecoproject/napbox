@@ -63,7 +63,7 @@ npx napbox setup codex
 - **休眠。** 30 分钟没有连接就休眠，内存还给 macOS。下次连它的端口就自动唤醒，这条连接只等它连的服务（和这个服务依赖的）就绪，数据库一般约 1 秒，环境里其余服务在后台接着起。服务按依赖顺序一个个启动，排在后面的服务要等前面的先启动。这些服务里有写了 `develop.watch` 同步规则的，连接等整个环境起完，休眠期间改的文件这时已经同步进去。
 - **改了 compose。** 环境用的是上次 `napbox up` 时读好的定义，自动唤醒不会重读 compose。改了 compose，或者它读的 `.env`、`env_file`、`.napbox.yaml`，要再 `napbox up` 才生效。还没 `up` 的时候，`napbox status` 的 `composeChanged` 写着哪些文件改过；`napbox reset` 报 `compose_changed`，`develop.watch` 该重建的那次不做、下次 `up` 时补上，免得拿新代码配着旧定义把迁移这类一次性服务重跑一遍。只比文件，不比 shell 里的环境变量；`.env` 只比 compose 用到的变量，应用自己的配置放在里面、改了没用到的行不算。
 - **临时环境。** `napbox up --temp <名字>` 在开发环境旁边另起一个用完就扔的环境（比如测试用的空库），`napbox down --temp <名字>` 删掉它。它的数据马上就删，所以 `down` 直接关掉它的虚拟机，不等服务收尾。`napbox run <服务>` 临时起一个环境，在前台跑一个服务，返回它的退出码。
-- **构建。** 写了 `build:` 的服务在单独的虚拟机里用 BuildKit 构建，所有环境共用一份构建缓存。构建出的镜像归这个环境自己，别的环境（包括临时环境）用不上；`down` 时一起删，下次 `up` 重新构建，没改过的步骤用缓存。
+- **构建。** 写了 `build:` 的服务在单独的虚拟机里用 BuildKit 构建，所有环境共用一份构建缓存。构建出的镜像归这个环境自己，别的环境（包括临时环境）用不上；`down` 时一起删，下次 `up` 重新构建，没改过的步骤用缓存。Dockerfile 用到的镜像（`FROM`、`COPY --from`、`# syntax=` 的前端）和服务的镜像一样先拉进 napbox 的镜像库，本地有就不再联网，所以没网也能构建；和 Docker 不写 `--pull` 时一样，不会自己换成上游更新过的同名镜像，要换就在服务上写 `build.pull: true`，每次构建都重新拉。
 - **发到 x86 服务器的镜像。** 服务写 `platform: linux/amd64`，镜像就拉 x86 的、构建成 x86 的，在本机由 Rosetta 执行，所以本机测的就是要发出去的那一份。`napbox save -o images.tar` 按 compose 构建（没写 `build` 的拉下来），写成 `docker image load` 能读的 tar。包里的镜像名是服务的 `image`，没写是 `<项目名>-<服务名>:latest`，项目名照 compose 的规矩（`COMPOSE_PROJECT_NAME`，没有就是 compose 最外层的 `name`，再没有是 compose 文件所在的目录名）；输出的 JSON 里有每个镜像的 digest，服务器的 Docker 用 containerd 镜像库时，加载后的镜像 ID 就是它。`save` 不起环境，不碰开发环境；构建出的镜像导出后就删，构建缓存留着。上传和部署由项目自己做。
 - **网络。** 环境访问不到宿主机和局域网。`napbox egress none` 还会断开外网，只剩同一个环境里的服务能互相访问。
 - **服务要用本机上的程序。** 服务要调本机 `127.0.0.1` 上监听的程序（比如本地的模型反代）时，在 compose 顶层列出它的端口：`x-napbox: {host_services: [8317]}`。服务连 `host.docker.internal:8317`，名字和 Docker Desktop 的一样。napboxd 经虚拟机自己的通道（不走网络）在本机替它连 `127.0.0.1:8317`，本机别的端口和局域网照样连不到，那个程序也只用监听 `127.0.0.1`。这个环境里的任何代码都能用列出的程序，临时环境也一样；`egress none` 时连它会被拒绝。用 `confine: true` 建的环境不能列。
@@ -93,7 +93,7 @@ npx napbox setup codex
 
 本地开发的 compose 常用的写法都支持。别的写法直接报错，说清楚是哪里、为什么，不会悄悄忽略。
 
-支持：`image`、`build`（`context`、`dockerfile`、`target`、`args`）、`command`、`entrypoint`、`environment`、`env_file`、`working_dir`、`init`、`shm_size`、`tmpfs`、`pull_policy`、`platform`（`linux/arm64`、`linux/amd64`）、`stop_grace_period`、`ports`（只取容器端口）、`expose`、`volumes`（命名卷、目录和单个文件）、带条件的 `depends_on`、`healthcheck`、`restart`、`profiles`、`develop.watch`、`secrets`（文件形式）、内存上限（`mem_limit`、`deploy.resources.limits.memory`；没写的服务和 Docker 一样不单独封顶，共用整个环境的内存）、默认网络、变量替换、多份 compose 合并、YAML 合并键。
+支持：`image`、`build`（`context`、`dockerfile`、`target`、`args`、`pull`）、`command`、`entrypoint`、`environment`、`env_file`、`working_dir`、`init`、`shm_size`、`tmpfs`、`pull_policy`、`platform`（`linux/arm64`、`linux/amd64`）、`stop_grace_period`、`ports`（只取容器端口）、`expose`、`volumes`（命名卷、目录和单个文件）、带条件的 `depends_on`、`healthcheck`、`restart`、`profiles`、`develop.watch`、`secrets`（文件形式）、内存上限（`mem_limit`、`deploy.resources.limits.memory`；没写的服务和 Docker 一样不单独封顶，共用整个环境的内存）、默认网络、变量替换、多份 compose 合并、YAML 合并键。
 
 不支持的有：`read_only`、`cpus`、`pids_limit`、`security_opt`、`privileged`、`cap_add: NET_ADMIN`、`network_mode`、`configs`、YAML 标签 `!reset` 和 `!override`，以及上面四个以外的 `build` 选项。
 
@@ -105,7 +105,7 @@ npx napbox setup codex
 - `napbox run` 的服务照常分配宿主机端口，和 `docker compose run` 不同。
 - 变量替换用的 `.env` 只读第一份 compose 文件所在目录里的那一份。在别的目录运行、用 `-f` 指过去时，运行目录的 `.env` 不参与变量替换（Docker 会先读它），napbox 只看它里面的 `COMPOSE_FILE`。
 - `pull_policy: always` 只在环境没在运行时的 `napbox up` 拉镜像。环境在运行、compose 没变时再 `up` 不拉，自动唤醒、重启、`napbox reset` 也不拉，用本地已有的。要换成新镜像，先 `napbox sleep` 再 `napbox up`。
-- 本机所有环境共用一个镜像库，一个标签只指向一份镜像。默认本地有就不拉，标签不会变；但一个环境用 `pull_policy: always` 把标签拉成了新版本（或者同一个标签又按另一种架构拉了一次）之后，用这个标签的其他环境下次唤醒也会换成新镜像，容器里写在数据卷之外的内容会丢。不想被影响就写带具体版本的标签。
+- 本机所有环境共用一个镜像库，一个标签只指向一份镜像。默认本地有就不拉，标签不会变；但一个环境用 `pull_policy: always`（或构建时用 `build.pull: true`）把标签拉成了新版本之后，用这个标签的其他环境下次唤醒也会换成新镜像，容器里写在数据卷之外的内容会丢。不想被影响就写带具体版本的标签。
 - `exec` 没有交互终端。
 - 构建时用不了本机 Docker 的登录信息和本地镜像：`FROM` 要能从公开仓库拉到。
 - 内存只在环境休眠时才还给 macOS。

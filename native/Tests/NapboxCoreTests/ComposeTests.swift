@@ -360,6 +360,24 @@ extension [ComposeIssue] {
         #expect(try issues(["compose.yaml": "services:\n  a: {build: ., pull_policy: build}\n  b: {build: ., pull_policy: never}\n"]).isEmpty)
     }
 
+    /// build.pull：每次构建都重拉 Dockerfile 用到的镜像。只存 true，没写、写 false 时编码里没有这一项，构建出来的镜像名不变
+    @Test func buildPull() throws {
+        let p = try load(["compose.yaml": """
+        services:
+          a: {build: {context: ., pull: true}}
+          b: {build: {context: ., pull: false}}
+          c: {build: .}
+        """])
+        #expect(p.services.map { $0.build?.pull } == [true, nil, nil])
+        let encoded = String(decoding: try JSONEncoder().encode(p.services[1].build), as: UTF8.self)
+        #expect(!encoded.contains("pull"))
+        // override 文件里写的照常合并
+        let merged = try load(["compose.yaml": "services:\n  a: {build: .}\n", "compose.override.yaml": "services:\n  a: {build: {pull: true}}\n"],
+                              order: ["compose.yaml", "compose.override.yaml"])
+        #expect(merged.services[0].build?.pull == true)
+        #expect(try issues(["compose.yaml": "services:\n  a: {build: {context: ., pull: yes-please}}\n"]) == [.invalid("services.a.build.pull：要是 true 或 false")])
+    }
+
     /// 每个服务有自己的网络，两个服务监听同一个端口没问题
     @Test func servicesMayListenOnTheSamePort() throws {
         let found = try issues(["compose.yaml": """
