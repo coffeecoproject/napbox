@@ -8,7 +8,7 @@ import { z } from "zod";
 import { NapboxClient } from "../src/client.ts";
 import * as protocol from "../src/protocol.ts";
 
-const swiftFile = new URL("../native/Sources/NapboxProtocol/Protocol.swift", import.meta.url);
+const swiftFile = new URL("../native/NapboxProtocol/Sources/NapboxProtocol/Protocol.swift", import.meta.url);
 
 interface SwiftField {
   name: string;

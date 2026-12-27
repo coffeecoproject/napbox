@@ -16,7 +16,7 @@ const out = path.join(root, ".pack");
 const target = path.join(out, "package");
 
 const source = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
-const protocol = await readFile(path.join(root, "native/Sources/NapboxProtocol/Protocol.swift"), "utf8");
+const protocol = await readFile(path.join(root, "native/NapboxProtocol/Sources/NapboxProtocol/Protocol.swift"), "utf8");
 const swiftVersion = /static let current = "([^"]+)"/.exec(protocol)?.[1];
 if (swiftVersion !== source.version) {
   throw new Error(`NapboxVersion.current 是 ${swiftVersion}，package.json 是 ${source.version}，要一致`);

@@ -1,4 +1,4 @@
-// napboxd 本地 socket 协议的 TypeScript 这一份，对应 native/Sources/NapboxProtocol/Protocol.swift。
+// napboxd 本地 socket 协议的 TypeScript 这一份，对应 native/NapboxProtocol/Sources/NapboxProtocol/Protocol.swift。
 // 类型都由 schema 推出来，发回的内容也按同一份 schema 核对，类型和实际校验不会各写各的；
 // 这份和 Swift 对不对得上由 test/contract.test.ts 逐字段比较。字段含义看 Protocol.swift，这里不重复。
 import { z } from "zod";
