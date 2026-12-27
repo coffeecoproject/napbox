@@ -61,7 +61,7 @@ time curl -s http://$NAPBOX_API_3000/ -o /dev/null
 ## 收尾
 
 ```bash
-napbox down && cd ../napbox-demo && napbox down
+napbox down && cd ../napbox-demo && napbox down --main
 git worktree remove ../napbox-demo-feature
 ```
 

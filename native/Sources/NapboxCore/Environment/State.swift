@@ -139,6 +139,9 @@ public struct EnvironmentRecord: Codable, Equatable, Sendable {
         case replaceVolumes(volumes: [String], seed: SeedSource?)
     }
 
+    /// 主目录（主工作区）的开发环境：别的 worktree 从它的快照复制数据，回收要多一道确认
+    public var isMainDevelopment: Bool { owner == .worktree && temporary == nil && mainRepository == worktree }
+
     public init(name: String, project: String?, mainRepository: String?, worktree: String, owner: Owner, hostname: String, ports: [PortAssignment] = [],
                 ip: String? = nil, definition: ComposeProject? = nil, completedServices: [String] = [], egress: EgressMode = .open,
                 temporary: String? = nil, confinedRoot: String? = nil) {

@@ -17,7 +17,7 @@ struct Storage: Sendable {
     /// 还没登记时也能算（第一次起环境时先复制快照，再登记）
     func environmentDirectory(id: String) -> URL { root.appending(path: "environments/\(id)") }
 
-    private var recycledRoot: URL { root.appending(path: "recycled") }
+    var recycledRoot: URL { root.appending(path: "recycled") }
 
     /// 构建日志不放环境目录：第一次构建时环境还没登记（构建失败不留下登记），也就不该有环境目录
     func buildLogs(environment id: String) -> URL { root.appending(path: "builder/logs/\(id)") }

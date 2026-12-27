@@ -316,7 +316,7 @@ describe("镜像构建", { concurrency: false }, () => {
     ]);
     assert.equal((await output(main, "app", "cat /marker.txt")).trim(), "main");
     assert.equal((await output(other, "app", "cat /marker.txt")).trim(), "other");
-    await client.down({ cwd: other });
+    await client.down({ cwd: other }, { main: true });
   });
 
   /** 起一个卡在 RUN 里、带着外网连接的构建，等它跑到那一步。返回包一层：async 函数直接返回 promise 会等它结束 */
@@ -353,7 +353,7 @@ describe("镜像构建", { concurrency: false }, () => {
     writeFileSync(path.join(cwd, "compose.yaml"), "services:\n  hold:\n    build: .\n    command: [\"sleep\", \"100000\"]\n    stop_grace_period: 1s\n");
     await client.up({ cwd, environment: {}, build: true });
     assert.equal((await output(cwd, "hold", "which curl")).trim(), "/usr/bin/curl");
-    await client.down({ cwd });
+    await client.down({ cwd }, { main: true });
   }
 
   test("构建中 napboxd 收到 SIGTERM：很快退出，重启后还能构建、能上网", async () => {
@@ -382,13 +382,13 @@ describe("镜像构建", { concurrency: false }, () => {
 
   test("down：构建出来的镜像和日志都删掉，再 up 重新构建", async () => {
     const reference = path.dirname(buildLog("app"));
-    await client.down(target);
+    await client.down(target, { main: true });
     assert.equal(existsSync(reference), false);
     writeFileSync(path.join(main, "marker.txt"), "after-down\n");
     await client.up({ cwd: main, environment: {} });
     assert.equal((await output(main, "app", "cat /marker.txt")).trim(), "after-down");
     assert.equal((await output(main, "plain", "cat /etc/alpine-release")).trim().startsWith("3.20"), true);
-    await client.down(target);
+    await client.down(target, { main: true });
   });
 });
 
@@ -431,7 +431,7 @@ RUN mkdir -p /data/sub /data/sticky /real/dir \\
     await client.up({ cwd: dir, environment: {} });
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -537,7 +537,7 @@ volumes:
     await client.up({ cwd: dir, environment: {} });
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -649,7 +649,7 @@ volumes:
     await sh("keeper", "echo again > /vol/again.txt");
     const before = keeperVolumes();
     assert.equal(before.length, 1);
-    await client.down(target);
+    await client.down(target, { main: true });
     assert.deepEqual(keeperVolumes(), []);
     await client.up({ cwd: dir, environment: {} });
     assert.equal(await sh("keeper", "ls /vol/again.txt 2>/dev/null || echo gone"), "gone\n");
@@ -686,7 +686,7 @@ ${service("built-intel", "    image: nbx-test-intel:v1\n    build: {context: .}\
     await client.up({ cwd: dir, environment: {} });
   });
   after(async () => {
-    await client.down(target).catch(() => {});
+    await client.down(target, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 

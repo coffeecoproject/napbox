@@ -34,6 +34,9 @@ export const errorCodes = [
   "address_unavailable",
   "name_taken",
   "owner_mismatch",
+  "environment_mismatch",
+  "main_environment",
+  "recycled_not_found",
 ] as const;
 export type ErrorCode = (typeof errorCodes)[number];
 
@@ -94,11 +97,12 @@ export const ServiceExit = z.object({
   restart: ServiceExitRestart,
 });
 
-/** 从哪个环境的快照复制了哪些数据卷（x-napbox.seed、reset 的 from） */
+/** 从哪个环境的快照复制了哪些数据卷（x-napbox.seed、reset 的 from）；recycled 是 reset 从回收目录换回的那份 */
 export const SeedSource = z.object({
   environment: z.string(),
   takenAt: isoDate,
   volumes: z.array(z.string()),
+  recycled: z.string().optional(),
 });
 
 export const EnvironmentInfo = z.object({
@@ -165,7 +169,12 @@ export const RunParams = z.object({
 });
 
 export const EnvironmentParams = z.object({ target: EnvironmentTarget });
-export const DownParams = z.object({ target: EnvironmentTarget, discardData: z.boolean().optional() });
+export const DownParams = z.object({
+  target: EnvironmentTarget,
+  discardData: z.boolean().optional(),
+  environment: z.string().optional(),
+  main: z.boolean().optional(),
+});
 
 export const CreateParams = z.object({
   name: z.string(),
@@ -179,7 +188,12 @@ export const CreateParams = z.object({
 });
 
 /** from：不写换成空的；写了换成那个目录所在 worktree 的开发环境最新快照里的那份 */
-export const ResetParams = z.object({ target: EnvironmentTarget, volumes: z.array(z.string()), from: z.string().optional() });
+export const ResetParams = z.object({
+  target: EnvironmentTarget,
+  volumes: z.array(z.string()),
+  from: z.string().optional(),
+  recycled: z.string().optional(),
+});
 export const EgressParams = z.object({ target: EnvironmentTarget, mode: EgressMode });
 
 export const DownResult = z.object({

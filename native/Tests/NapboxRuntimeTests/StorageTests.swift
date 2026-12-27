@@ -261,6 +261,48 @@ struct SnapshotTests {
         #expect(!fm.fileExists(atPath: storage.incomingDirectory(environmentID: branch.id).path))
     }
 
+    /// reset 的 recycled：latest 取这个 worktree 最近回收、有这些卷的那份；按目录名或路径指定；回收目录里的不动
+    @Test func restoreFromRecycled() throws {
+        let (storage, main, branch) = try setUp()
+        defer { try? fm.removeItem(at: storage.root) }
+        let notFound = { (error: any Error) in (error as? NapboxError)?.code == "recycled_not_found" }
+        try write(storage, branch, volume: "pg", "old")
+        try storage.replaceVolumes(branch, volumes: ["pg"], seed: false, reason: "napbox reset pg")
+        let recycled = storage.root.appending(path: "recycled")
+        let older = try #require(try fm.contentsOfDirectory(at: recycled, includingPropertiesForKeys: nil).first)
+        // 同一秒里回收的目录名会一样：把 reset 那份记成一小时前
+        let infoFile = older.appending(path: RecycledInfo.fileName)
+        var info = try DiskJSON.decoder.decode(RecycledInfo.self, from: Data(contentsOf: infoFile))
+        info.recycledAt = Date().addingTimeInterval(-3600)
+        try DiskJSON.encoder.encode(info).write(to: infoFile)
+        try write(storage, branch, volume: "pg", "downed")
+        try write(storage, branch, volume: "s3", "files")
+        let downed = try #require(try storage.recycleEnvironment(branch, reason: "napbox down"))
+
+        let staged = { (volume: String) in
+            self.fm.contents(atPath: storage.incomingDirectory(environmentID: branch.id).appending(path: "\(volume).ext4").path)
+                .map { String(decoding: $0, as: UTF8.self) }
+        }
+        let latest = try storage.stageRecycled("latest", to: branch, volumes: ["s3", "pg"])
+        #expect(latest.recycled == downed.path, "和 down 结果的 keptDataAt 一样")
+        #expect(latest.environment == "p/b" && latest.volumes == ["pg", "s3"])
+        #expect(staged("pg") == "downed" && staged("s3") == "files")
+        try storage.replaceVolumes(branch, volumes: ["pg", "s3"], seed: true, reason: "test")
+        #expect(read(storage, branch, volume: "pg") == "downed")
+        #expect(read(storage, branch, volume: "s3") == "files")
+        #expect(fm.fileExists(atPath: downed.appending(path: EnvironmentLayout.volumePath("pg")).path), "回收目录里的那份不动")
+
+        _ = try storage.stageRecycled(older.lastPathComponent, to: branch, volumes: ["pg"])
+        #expect(staged("pg") == "old", "按目录名指定")
+        _ = try storage.stageRecycled(downed.path, to: branch, volumes: ["pg"])
+        #expect(staged("pg") == "downed", "按 keptDataAt 的路径指定")
+
+        #expect(performing: { try storage.stageRecycled(older.path, to: branch, volumes: ["s3"]) }, throws: notFound)
+        #expect(performing: { try storage.stageRecycled("nope", to: branch, volumes: ["pg"]) }, throws: notFound)
+        #expect(performing: { try storage.stageRecycled("/elsewhere/\(downed.lastPathComponent)", to: branch, volumes: ["pg"]) }, throws: notFound)
+        #expect(performing: { try storage.stageRecycled("latest", to: main, volumes: ["pg"]) }, throws: notFound)
+    }
+
     /// napboxd 启动时：没在换卷的环境留下的 incoming/、没拍完的快照删掉；在换卷的留着
     @Test func leftoversRemoved() throws {
         let (storage, main, branch) = try setUp()

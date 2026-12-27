@@ -78,19 +78,87 @@ extension Storage {
                 + "只有 \(info.volumes.joined(separator: "、"))。快照只拍源环境 x-napbox.seed 里声明、已经建过的卷，改了声明要等它下次正常停下。"
                 + Self.skipNote(source))
         }
+        try stageIncoming(targetID, volumes: volumes, from: { dir.appending(path: "\($0).ext4") }, what: "环境 \(source.name) 的快照")
+        return SeedSource(environment: source.name, takenAt: info.takenAt, volumes: volumes.sorted())
+    }
+
+    /// reset 的 recycled：把回收目录里一份的这些卷克隆到环境的 incoming/（先清空它），回收目录里的不动。
+    /// spec 是那份的路径（down 结果的 keptDataAt）、recycled 下的目录名，或 latest：recycled.json 记的 worktree
+    /// 是这个环境的、有这些卷的里面最近回收的那份。找不到、那份里缺卷时报 recycled_not_found，列出这个 worktree 回收的
+    func stageRecycled(_ spec: String, to record: EnvironmentRecord, volumes: [String]) throws(NapboxError) -> SeedSource {
+        let fm = FileManager.default
+        let entries = recycledEntries()
+        let has = { (dir: URL) in volumes.allSatisfy { fm.fileExists(atPath: dir.appending(path: EnvironmentLayout.volumePath($0)).path) } }
+        let ours = entries.filter { $0.info.worktree == record.worktree }
+        let wanted = volumes.joined(separator: "、")
+        let chosen: (dir: URL, info: RecycledInfo)
+        if spec == "latest" {
+            guard let found = ours.filter({ has($0.dir) }).max(by: { $0.info.recycledAt < $1.info.recycledAt }) else {
+                throw NapboxError(.recycledNotFound, "回收目录里没有 \(record.worktree) 回收的、有 \(wanted) 的数据（回收后保留 7 天）。" + Self.listRecycled(ours))
+            }
+            chosen = found
+        } else {
+            let given = URL(fileURLWithPath: spec)
+            let inRecycled = !spec.contains("/")
+                || given.deletingLastPathComponent().resolvingSymlinksInPath().path == recycledRoot.resolvingSymlinksInPath().path
+            guard inRecycled, let found = entries.first(where: { $0.dir.lastPathComponent == given.lastPathComponent }) else {
+                throw NapboxError(.recycledNotFound, "回收目录 \(recycledRoot.path) 里没有 \(spec)（回收后保留 7 天，到期就删了）。" + Self.listRecycled(ours))
+            }
+            guard has(found.dir) else {
+                let kept = Self.recycledVolumes(found.dir)
+                throw NapboxError(.recycledNotFound, "\(found.dir.path) 里没有 \(wanted)，"
+                    + (kept.isEmpty ? "里面没有数据卷（数据直接删掉的回收不留卷）" : "只有 \(kept.joined(separator: "、"))"))
+            }
+            chosen = found
+        }
+        try stageIncoming(record.id, volumes: volumes, from: { chosen.dir.appending(path: EnvironmentLayout.volumePath($0)) },
+                          what: "回收的 \(chosen.dir.path)")
+        // 和 down 结果的 keptDataAt 写法一样（列目录得到的路径可能解开了 /var 这类符号链接）
+        let kept = recycledRoot.appending(path: chosen.dir.lastPathComponent).path
+        return SeedSource(environment: chosen.info.name, takenAt: chosen.info.recycledAt, volumes: volumes.sorted(), recycled: kept)
+    }
+
+    /// 把这些卷克隆到环境（按 ID）的 incoming/，先清空它；失败时不留半截
+    private func stageIncoming(_ targetID: String, volumes: [String], from source: (String) -> URL, what: String) throws(NapboxError) {
         let incoming = incomingDirectory(environmentID: targetID)
         let fm = FileManager.default
         do {
             if fm.fileExists(atPath: incoming.path) { try fm.removeItem(at: incoming) }
             try fm.createDirectory(at: incoming, withIntermediateDirectories: true)
             for volume in volumes {
-                try Self.clone(dir.appending(path: "\(volume).ext4"), to: incoming.appending(path: "\(volume).ext4"))
+                try Self.clone(source(volume), to: incoming.appending(path: "\(volume).ext4"))
             }
         } catch {
             try? fm.removeItem(at: incoming)
-            throw NapboxError(.internalError, "从环境 \(source.name) 的快照复制数据卷失败：\(error)")
+            throw NapboxError(.internalError, "从\(what)复制数据卷失败：\(error)")
         }
-        return SeedSource(environment: source.name, takenAt: info.takenAt, volumes: volumes.sorted())
+    }
+
+    /// recycled 下看得懂 recycled.json 的每一份
+    private func recycledEntries() -> [(dir: URL, info: RecycledInfo)] {
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: recycledRoot, includingPropertiesForKeys: nil)) ?? []
+        return dirs.compactMap { dir in
+            guard let data = FileManager.default.contents(atPath: dir.appending(path: RecycledInfo.fileName).path),
+                  let info = try? DiskJSON.decoder.decode(RecycledInfo.self, from: data) else { return nil }
+            return (dir, info)
+        }
+    }
+
+    /// 一份回收的数据里有哪些卷，按名字排序
+    private static func recycledVolumes(_ dir: URL) -> [String] {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.appending(path: "volumes").path)) ?? []
+        return files.filter { $0.hasSuffix(".ext4") }.map { String($0.dropLast(5)) }.sorted()
+    }
+
+    /// 接在 recycled_not_found 后面：这个 worktree 回收的有哪些，新的在前
+    private static func listRecycled(_ entries: [(dir: URL, info: RecycledInfo)]) -> String {
+        guard !entries.isEmpty else { return "这个 worktree 没有回收的数据。" }
+        let lines = entries.sorted { $0.info.recycledAt > $1.info.recycledAt }.map { entry in
+            let kept = recycledVolumes(entry.dir)
+            return "\(entry.dir.path)（\(describe(entry.info.recycledAt))，\(entry.info.reason)，"
+                + (kept.isEmpty ? "没有数据卷" : "卷：\(kept.joined(separator: "、"))") + "）"
+        }
+        return "这个 worktree 回收的有：" + lines.joined(separator: "；")
     }
 
     /// 换掉数据卷，环境要先停掉。seed 是 false 时旧卷移到 recycled（下次起来建空的）；是 true 时 incoming/ 里有这个卷才换：

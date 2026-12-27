@@ -83,8 +83,8 @@ npx napbox setup codex
 | `napbox exec <服务> -- <命令>` | 在服务里执行命令（不支持交互） |
 | `napbox run <服务> [-- <命令>]` | 在临时环境里把一个服务跑一次 |
 | `napbox save -o <文件> [服务...]` | 构建并导出镜像，写成 `docker image load` 能读的 tar，不起环境 |
-| `napbox reset <数据卷...> [--from <目录>]` | 清空命名卷；带 `--from` 时换成同一个项目另一个 worktree 环境最新的快照（旧数据保留 7 天） |
-| `napbox sleep` / `napbox down` | 马上休眠 / 回收环境（数据保留 7 天） |
+| `napbox reset <数据卷...> [--from <目录> \| --recycled <keptDataAt\|latest>]` | 清空命名卷；带 `--from` 时换成同一个项目另一个 worktree 环境最新的快照，带 `--recycled` 时换回 7 天内回收的那份（旧数据保留 7 天） |
+| `napbox sleep` / `napbox down [--main]` | 马上休眠 / 回收环境（数据保留 7 天；主目录的开发环境要加 `--main`） |
 | `napbox egress <open\|none>` | 切换能不能上外网 |
 
 `up`、`env`、`logs`、`exec`、`egress`、`down` 可以加 `--temp <名字>`。

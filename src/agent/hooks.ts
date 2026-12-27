@@ -12,7 +12,7 @@ const BLOCKED_COMPOSE = new Set(["up", "start", "run"]);
 const RUN_INSTEAD =
   "要像 docker compose run 那样单独跑一次某个服务（测试、检查），用 run 工具（命令行是 npx napbox run <服务> [-- 命令]）：临时起一个环境，在前台跑它，跑完销毁，返回它的退出码和输出。";
 const TEMP_INSTEAD =
-  "测试要一套用完就扔的（比如空的数据库），给 up 工具传 temp 起一个临时环境（命令行是 npx napbox up --temp <名字>），用完调 down 传同一个名字。";
+  "测试要一套用完就扔的（比如空的数据库），给 up 工具传 temp 起一个临时环境（命令行是 npx napbox up --temp <名字>），用完调 down 传同一个名字（environment 写 up 结果里它的环境名）。";
 /** 大多数 Bash 命令到这里就结束，不用查 git 和 napboxd */
 const MIGHT_MATTER = /docker|postgres|pg_ctl|mysql|mongod|redis-server|minio|brew/;
 

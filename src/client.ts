@@ -244,6 +244,8 @@ export class NapboxClient {
    * 销毁环境。`discardData: true` 时数据直接删掉，不留 7 天，只能用在调用方持有的环境（`{ name, owner }`），
    * 别的环境报 usage_error。删掉了结果里没有 `keptDataAt`；有的话就是没删成，数据还在那里（7 天后删）。
    * 旧版 napboxd 不认识这个参数，会照常留 7 天，所以要看 `keptDataAt` 确认。
+   * `environment` 写了时，按 target 找到的环境要叫这个名字，对不上报 environment_mismatch、不回收；
+   * 主目录的开发环境要带 `main: true`，否则报 main_environment。
    */
   down(target: EnvironmentTarget, options: DownOptions = {}): Promise<DownResult> {
     const params: DownParams = { target, ...options };
@@ -264,12 +266,17 @@ export class NapboxClient {
 
   /**
    * 换掉数据卷再起环境。不给 from 换成空的；给了 from（一个目录的绝对路径）换成那个目录所在 worktree 的开发环境
-   * 最新快照里的那份（同一个项目，快照要那边声明了 x-napbox.seed），源环境不受影响
+   * 最新快照里的那份（同一个项目，快照要那边声明了 x-napbox.seed），源环境不受影响；
+   * 给了 recycled 换成回收目录里的那份（down 结果的 keptDataAt、recycled 下的目录名或 latest），回收目录里的不动
    */
-  reset(target: EnvironmentTarget, volumes: string[], options: { from?: string } = {}): Promise<EnvironmentInfo> {
+  reset(
+    target: EnvironmentTarget,
+    volumes: string[],
+    options: { from?: string; recycled?: string } = {},
+  ): Promise<EnvironmentInfo> {
     return this.exchange({
       method: methods.reset,
-      params: { target, volumes, from: options.from },
+      params: { target, volumes, from: options.from, recycled: options.recycled },
       result: EnvironmentInfo,
     });
   }

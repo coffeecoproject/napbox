@@ -16,6 +16,15 @@ extension Daemon {
             throw NapboxError(.usageError, "discardData 只能用在调用方持有的环境（按 name、owner 指定）；worktree 的开发环境回收后数据保留 7 天，临时环境本来就直接删")
         }
         let queued = try await record(for: params.target)
+        if let expected = params.environment, expected != queued.name {
+            throw NapboxError(.environmentMismatch, "按目录找到的环境是 \(queued.name)（\(queued.worktree)），不是 \(expected)，没有回收。"
+                + "要回收 \(expected)，把目录写成它的 worktree；要回收的确实是 \(queued.name)，把环境名改成它")
+        }
+        if queued.isMainDevelopment, params.main != true {
+            throw NapboxError(.mainEnvironment, "\(queued.name) 是主目录 \(queued.worktree) 的开发环境，没有回收：回收后主目录下次 up 是空数据，"
+                + "新 worktree 也没有它的快照可复制（x-napbox.seed）。确定要回收就加 --main（工具传 main: true）；"
+                + "回收的数据保留 7 天，重新 up 后可以用 reset 的 recycled 换回来")
+        }
         let reason = queued.owner.callerID.map { "\($0) 销毁" } ?? "napbox down"
         return try await serialized(queued.name) { () throws(NapboxError) in
             // 按排到时的登记回收：排在前面的 up 可能改了端口
