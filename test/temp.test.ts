@@ -786,9 +786,10 @@ describe("内存预算：临时环境一组一组排队", { concurrency: false }
 });
 
 describe("内存回收：闲置的环境挤一下再放开", { concurrency: false }, () => {
-  // 一套 1.5G（一个没写上限的服务 1G + 虚拟机基础 512MB），刚起来虚拟机里空闲约 1G，挤得动。
+  // 一套 3.5G（服务上限 3G + 虚拟机基础 512MB），刚起来大半空闲，挤得动。上限开大是给第二条用的：
+  // 程序要的要比留下的多出很多（见那条里 dd 的说明）。
   // 闲置 5 秒就挤，胀到位后撑 45 秒再放开：第二条要在撑着的时候让程序要内存
-  const cwd = repo("squeeze", `services:\n  db:\n    image: alpine:3.20\n    command: ["sleep", "100000"]\n    stop_grace_period: 1s\n`);
+  const cwd = repo("squeeze", `services:\n  db:\n    image: alpine:3.20\n    mem_limit: 3g\n    command: ["sleep", "100000"]\n    stop_grace_period: 1s\n`);
   const name = "squeeze/main/s1";
   let daemon: Daemon;
   const lines = (text: string) =>
@@ -823,10 +824,12 @@ describe("内存回收：闲置的环境挤一下再放开", { concurrency: fals
     const inflated = lines("气球胀到").length;
     await waitUntil("又闲置了，气球又胀起来", async () => lines("气球胀到").length > inflated, 60_000);
     const started = Date.now();
-    // dd 的缓冲区 900MB，读 /dev/zero 时每一页都写到：比挤的时候留下的 512MB 多
-    await guest("dd", "if=/dev/zero", "of=/dev/null", "bs=900M", "count=1");
+    // dd 的缓冲区 1900MB，读 /dev/zero 时每一页都写到：比挤的时候留下的 512MB 多约 1.4G。
+    // 差得少不行：内存不够时气球自己也会一点点让（实测每秒约 66MB），差 300MB 时 4 秒就让够了，
+    // 看守要卡够约 5 秒才报，等不到提前放开
+    await guest("dd", "if=/dev/zero", "of=/dev/null", "bs=1900M", "count=1");
     const took = Date.now() - started;
-    // 没提前放开时要知道这 900MB 是哪来的：气球自己让的，还是收了文件缓存
+    // 没提前放开时要知道这 1900MB 是哪来的：气球自己让的，还是收了文件缓存
     const memory = (await guest("cat", "/proc/meminfo")).match(/^(MemTotal|MemFree|Cached|Balloon):.*$/gm);
     t.diagnostic(`dd 用了 ${took}ms，之后：${memory?.join("；")}`);
     assert.ok(took < 35_000, `dd 用了 ${took}ms：没有提前放开，撑满了 45 秒`);
