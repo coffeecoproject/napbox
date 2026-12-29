@@ -1510,16 +1510,31 @@ describe("服务的内存", { concurrency: false }, () => {
 `;
   const worktree = repo("memory/repo", compose);
   const target: EnvironmentTarget = { cwd: worktree };
+  // 先起着、内存一直没事的另一个环境：napboxd 在等它的报告时，照样要收得到别的环境的
+  // （2026-12-28：几个环境共用一个读取队列，后起的环境的报告没人读，服务一直卡着，最后整台虚拟机没了应答）
+  const quiet: EnvironmentTarget = {
+    cwd: repo(
+      "memory/quiet",
+      `services:
+  app:
+    image: alpine:3.20
+    command: ["sleep", "100000"]
+    stop_grace_period: 1s
+`,
+    ),
+  };
   let daemon: Daemon;
   let client: NapboxClient;
 
   before(async () => {
     daemon = await startDaemon(support, log);
     client = daemon.client;
+    await client.up({ ...quiet, environment: {} });
     await client.up({ cwd: worktree, environment: {} });
   });
   after(async () => {
     await client.down(target, { main: true }).catch(() => {});
+    await client.down(quiet, { main: true }).catch(() => {});
     await daemon.stop("SIGTERM");
   });
 
@@ -1528,7 +1543,7 @@ describe("服务的内存", { concurrency: false }, () => {
     assert.equal((await execIn(client, target, "free", ["cat", "/sys/fs/cgroup/memory.max"])).stdout, "max\n");
   });
 
-  test("卡在自己的上限上：很快结束占内存最多的进程，服务的日志写明原因", async () => {
+  test("别的环境也在跑时，卡在自己的上限上：很快结束占内存最多的进程，服务的日志写明原因", async () => {
     await execIn(client, target, "box", ["touch", "/tmp/grow"]);
     await waitUntil(
       "box 被结束",

@@ -375,16 +375,13 @@ public actor RunningEnvironment {
         watchers.append(Task { [weak self] in
             while !Task.isCancelled {
                 if let connection = try? await pod.dialVsock(port: GuardContainer.memoryPort) {
-                    defer { try? connection.close() }
-                    do {
-                        for try await line in connection.bytes.lines {
-                            guard let stall = try? JSONDecoder().decode(MemoryStall.self, from: Data(line.utf8)) else {
-                                print("环境 \(pod.id)：网络小容器报来的内存情况读不懂：\(line)")
-                                continue
-                            }
-                            await self?.handle(stall)
+                    for await line in LineStream.lines(connection) {
+                        guard let stall = try? JSONDecoder().decode(MemoryStall.self, from: Data(line.utf8)) else {
+                            print("环境 \(pod.id)：网络小容器报来的内存情况读不懂：\(line)")
+                            continue
                         }
-                    } catch {}
+                        await self?.handle(stall)
+                    }
                 }
                 guard (try? await Task.sleep(nanoseconds: 1_000_000_000)) != nil, self != nil else { return }
             }
